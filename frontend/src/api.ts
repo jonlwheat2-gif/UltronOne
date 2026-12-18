@@ -83,6 +83,7 @@ export const api = {
   deleteProvider: (id: string) => request<{ deleted: boolean }>(`/providers/${id}`, json('DELETE')),
   testProvider: (id: string) => request<any>(`/providers/${id}/test`, json('POST')),
   testProviderPayload: (payload: unknown) => request<any>('/providers/test', json('POST', payload)),
+  discoverModels: (payload: unknown) => request<{ models: string[] }>('/providers/models', json('POST', payload)),
   memories: (query = '') => request<{ memories: MemoryItem[]; stats: Stats['memory'] }>(`/memories${query ? `?query=${encodeURIComponent(query)}` : ''}`),
   createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
   deleteMemory: (id: string) => request<{ deleted: boolean }>(`/memories/${id}`, json('DELETE')),

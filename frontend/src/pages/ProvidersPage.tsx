@@ -70,6 +70,8 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
   const [showKey, setShowKey] = useState(false)
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [discovering, setDiscovering] = useState(false)
+  const [modelChoices, setModelChoices] = useState<string[]>([])
   const [testResult, setTestResult] = useState<any>(null)
 
   const activeProvider = providers.find((provider) => provider.id === activeId)
@@ -121,6 +123,21 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
       return null
     } finally {
       setBusy(false)
+    }
+  }
+
+  const discoverModels = async () => {
+    setDiscovering(true)
+    setModelChoices([])
+    try {
+      const result = await api.discoverModels({ ...payload(), model: form.model.trim() || 'model-discovery' })
+      setModelChoices(result.models)
+      if (!form.model && result.models.length === 1) setForm((current) => ({ ...current, model: result.models[0] }))
+      notify(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}.`)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not discover models.', 'error')
+    } finally {
+      setDiscovering(false)
     }
   }
 
@@ -218,7 +235,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
               <label className="field"><span>Adapter</span><select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value as FormKind })}><option value="openai">OpenAI</option><option value="openai_compatible">OpenAI compatible</option><option value="anthropic">Anthropic native</option><option value="gemini">Gemini native</option><option value="ollama">Ollama / local</option></select></label>
             </div>
             <label className="field"><span>Base URL <em>No credentials or query strings</em></span><input value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" /></label>
-            <label className="field"><span>Model ID <em>Exact identifier from your provider</em></span><input value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} placeholder="provider/model-name" spellCheck={false} autoComplete="off" /></label>
+            <label className="field"><span>Model ID <em>Type any ID or discover it from your endpoint</em></span><div className="provider-model-picker"><input list="provider-model-choices" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} placeholder="provider/model-name" spellCheck={false} autoComplete="off" /><datalist id="provider-model-choices">{modelChoices.map((model) => <option key={model} value={model} />)}</datalist><button type="button" className="secondary-button" onClick={() => void discoverModels()} disabled={discovering || testing || !form.base_url || !['openai', 'openai_compatible', 'ollama'].includes(form.kind)} title="Fetch models from the configured /models endpoint">{discovering ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}Discover</button></div></label>
             <label className="field"><span>API key <em>{editingId ? 'Leave blank to keep the saved key' : 'Optional for local servers'}</em></span><div className="password-field"><input type={showKey ? 'text' : 'password'} value={form.api_key} onChange={(event) => setForm({ ...form, api_key: event.target.value })} placeholder={editingId && !form.api_key ? '••••••••  Saved key retained' : 'Paste a key only if this provider requires one'} autoComplete="new-password" spellCheck={false} /><button type="button" className="icon-button icon-button--small" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? 'Hide API key' : 'Show API key'}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
             <label className="checkbox-field"><input type="checkbox" checked={form.make_active} onChange={(event) => setForm({ ...form, make_active: event.target.checked })} /><span>Make this the active provider after saving</span></label>
           </div>

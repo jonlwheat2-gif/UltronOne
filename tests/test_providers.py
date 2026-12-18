@@ -113,6 +113,42 @@ async def test_provider_transports(
     assert seen[0].headers["content-type"] == "application/json"
 
 
+def test_model_discovery_reads_openai_compatible_catalog(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    class MockClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url: str, headers: dict[str, str]):
+            assert url == "https://models.invalid/v1/models"
+            assert headers["Authorization"] == "Bearer discovery-secret"
+            request = httpx.Request("GET", url)
+            return httpx.Response(200, json={"data": [{"id": "zeta"}, {"id": "alpha"}, {"id": "alpha"}]}, request=request)
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", MockClient)
+    response = client.post("/api/providers/models", json={
+        "name": "Custom endpoint", "kind": "openai_compatible",
+        "base_url": "https://models.invalid/v1", "model": "model-discovery",
+        "api_key": "discovery-secret",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json() == {"models": ["alpha", "zeta"]}
+    assert "discovery-secret" not in response.text
+
+
+def test_model_discovery_rejects_native_api_provider(client: TestClient) -> None:
+    response = client.post("/api/providers/models", json={
+        "name": "Native provider", "kind": "anthropic",
+        "base_url": "https://api.anthropic.com", "model": "claude-test",
+    })
+    assert response.status_code == 400
+
+
 def test_byok_is_encrypted_and_excluded_from_public_responses(client: TestClient) -> None:
     secret = "byok-test-secret-with-enough-entropy"
     created = client.post(

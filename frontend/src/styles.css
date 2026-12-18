@@ -561,6 +561,9 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .preset-grid button small { overflow: hidden; max-width: 100%; color: var(--faint); font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
 .provider-fields { gap: 13px; }
 .provider-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--border); }
+.provider-model-picker { display: flex; align-items: stretch; gap: 8px; }
+.provider-model-picker input { flex: 1; min-width: 0; }
+.provider-model-picker .secondary-button { flex: 0 0 auto; white-space: nowrap; }
 .form-footnote { margin: 11px 0 0; color: var(--faint); font-size: 9px; }
 .test-result { margin-top: 14px; padding: 11px; border: 1px solid var(--border); border-radius: 8px; }
 .test-result--ok { border-color: rgba(var(--green-rgb), 0.2); background: rgba(var(--green-rgb), 0.035); }
