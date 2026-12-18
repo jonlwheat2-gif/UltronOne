@@ -46,7 +46,7 @@ import type {
 const emptySettings: Settings = {
   active_provider: 'demo', assistant_name: 'Ultron', user_name: 'User',
   persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
-  auto_memory: false, memory_retrieval: true, self_evolution: true,
+  auto_memory: false, memory_curation: false, memory_retrieval: true, self_evolution: true,
   proactive_suggestions: false, voice_replies: false, provider_failover: false,
   voice_push_to_talk: false, voice_input_language: 'en-US', voice_reply_voice: '',
   voice_reply_rate: 1, voice_reply_pitch: 1,
@@ -292,14 +292,25 @@ export default function App() {
       case 'memory_created':
       case 'memory_deleted':
       case 'memory_reviewed':
+      case 'memory_feedback':
+      case 'memory_changed':
+      case 'memory_curation_changed':
+        onDataChange()
+        if (event.type === 'memory_created' && event.run_id) {
+          notify(event.memory?.recallable === false ? 'Memory saved for review; it is not available for model recall yet.' : 'Memory saved locally.')
+        }
+        if (event.type === 'memory_curation_changed' && event.proposals?.length) {
+          notify(`${event.proposals.length} local memory suggestion${event.proposals.length === 1 ? '' : 's'} created. Nothing was applied automatically.`)
+        }
+        break
+      case 'memory_curation_error':
+        notify(event.message || 'Local memory organization failed.', 'error')
+        break
       case 'knowledge_changed':
       case 'knowledge_reviewed':
       case 'desktop_changed':
       case 'reminders_changed':
         onDataChange()
-        if (event.type === 'memory_created' && event.run_id) {
-          notify(event.memory?.recallable === false ? 'Memory saved for review; it is not available for model recall yet.' : 'Memory saved locally.')
-        }
         break
       case 'reminder_due': {
         const reminder = event.reminder

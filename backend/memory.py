@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -53,6 +55,23 @@ def memory_risks(content: str) -> list[str]:
     return [name for name, pattern in _MEMORY_RISK_PATTERNS.items() if pattern.search(bounded)]
 
 
+def document_revision(document_id: str, filename: str, chunks: list[tuple[str, str]]) -> str:
+    """Fingerprint the exact ordered-by-ID chunk set shown for review.
+
+    Trust metadata is intentionally excluded: quarantining one chunk must not
+    change the underlying document revision. IDs bind replacements as well as
+    edits, while length-safe JSON avoids concatenation ambiguities.
+    """
+    payload = {
+        "format": 1,
+        "document_id": document_id,
+        "filename": filename,
+        "chunks": sorted(chunks),
+    }
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
 def tokenize(text: str) -> list[str]:
     return [
         token
@@ -87,6 +106,12 @@ def lexical_score(query: str, document: str) -> float:
     return round((0.65 * cosine + 0.35 * containment), 6)
 
 
+def reinforced_score(score: float, reinforcement: float) -> float:
+    """Apply bounded user feedback without changing trust or eligibility."""
+    bounded = max(-5.0, min(5.0, reinforcement))
+    return round(score * (1.0 + bounded * 0.05), 6)
+
+
 class MemoryStore:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -111,6 +136,10 @@ class MemoryStore:
             "trust": trust,
             "trust_reason": str(row["trust_reason"] if "trust_reason" in keys else "") or "",
             "reviewed_at": row["reviewed_at"] if "reviewed_at" in keys else None,
+            "reinforcement": float(row["reinforcement"] if "reinforcement" in keys else 0.0),
+            "feedback_count": int(row["feedback_count"] if "feedback_count" in keys else 0),
+            "feedback_signal": str(row["feedback_signal"] if "feedback_signal" in keys else "") or "",
+            "last_feedback_at": row["last_feedback_at"] if "last_feedback_at" in keys else None,
             "recallable": recallable,
             "review_required": not recallable,
             "created_at": row["created_at"],
@@ -133,10 +162,9 @@ class MemoryStore:
             raise ValueError("Memory content is limited to 20,000 characters.")
         clean_tags = sorted({str(tag).strip().lower()[:40] for tag in (tags or []) if str(tag).strip()})[:8]
         source = source.strip()[:80] or "user"
-        # Direct store callers retain the old user-source convenience, while
-        # all non-user sources default to pending review. HTTP/tool callers
-        # pass their provenance explicitly rather than relying on this default.
-        proposed_trust = (trust or (TRUSTED if source == "user" else AUTO)).strip().lower()
+        # No source label implies trust. Production writes default to pending;
+        # only the explicit review operation should normally mark rows trusted.
+        proposed_trust = (trust or AUTO).strip().lower()
         if proposed_trust not in TRUST_VALUES:
             raise ValueError("Memory trust must be trusted, auto, or untrusted.")
         risks = memory_risks(content)
@@ -179,7 +207,7 @@ class MemoryStore:
                 weight = round(len(shared) / max(1, len(union)), 4)
                 conn.execute(
                     "INSERT INTO memory_edges(source_id, target_id, relation, weight, created_at) "
-                    "VALUES (?, ?, 'related', ?, ?) "
+                    "VALUES (?, ?, 'lexical_candidate', ?, ?) "
                     "ON CONFLICT(source_id, target_id, relation) DO UPDATE SET weight = excluded.weight",
                     (memory_id, row["id"], weight, now),
                 )
@@ -199,9 +227,10 @@ class MemoryStore:
         limit = max(1, min(limit, 50))
         query = (query or "").strip()
         if not query:
+            order = "ORDER BY reinforcement DESC, created_at DESC" if model_recall else "ORDER BY created_at DESC"
             rows = self.db.query(
                 "SELECT * FROM memories " + ("WHERE trust = 'trusted' " if model_recall else "")
-                + "ORDER BY created_at DESC LIMIT ?",
+                + order + " LIMIT ?",
                 (limit,),
             )
             if model_recall and rows:
@@ -212,7 +241,7 @@ class MemoryStore:
                     (utc_now(), *ids),
                 )
                 rows = self.db.query(
-                    "SELECT * FROM memories " + "WHERE trust = 'trusted' ORDER BY created_at DESC LIMIT ?",
+                    "SELECT * FROM memories WHERE trust = 'trusted' " + order + " LIMIT ?",
                     (limit,),
                 )
             return [self._row(row) for row in rows]
@@ -247,7 +276,8 @@ class MemoryStore:
             tags = row["tags"] or ""
             score = lexical_score(query, f"{row['content']} {tags}")
             if score > 0:
-                scored.append((score, row))
+                reinforcement = float(row["reinforcement"] if "reinforcement" in row.keys() else 0.0)
+                scored.append((reinforced_score(score, reinforcement), row))
         scored.sort(key=lambda item: (item[0], item[1]["created_at"]), reverse=True)
         selected = scored[:limit]
         if selected and model_recall:
@@ -275,9 +305,96 @@ class MemoryStore:
         """Search the local inspection index, including pending/quarantined rows."""
         return self._search(query, limit, model_recall=False)
 
-    def recall(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
-        """Return only explicitly trusted rows for model-facing context."""
-        return self._search(query, limit, model_recall=True)
+    def recall(self, query: str, limit: int = 8, depth: int = 1) -> list[dict[str, Any]]:
+        """Return bounded, explicitly trusted lexical roots and graph neighbors."""
+        limit = max(1, min(limit, 50))
+        if not isinstance(depth, int) or isinstance(depth, bool) or not 0 <= depth <= 2:
+            raise ValueError("Memory graph depth must be between 0 and 2.")
+        root_limit = limit if depth == 0 else max(1, (limit + 1) // 2)
+        roots = self._search(query, root_limit, model_recall=True)
+        results = [
+            {**item, "hop": 0, "root_id": item["id"], "relation": None, "graph_weight": None}
+            for item in roots
+        ]
+        if depth == 0 or len(results) >= limit:
+            return results
+
+        seen = {item["id"] for item in roots}
+        frontier = [(item["id"], item["id"], 0) for item in roots]
+        while frontier and len(results) < limit:
+            ids = [item[0] for item in frontier]
+            placeholders = ",".join("?" for _ in ids)
+            edges = self.db.query(
+                f"SELECT * FROM memory_edges WHERE relation = 'related' "
+                f"AND (source_id IN ({placeholders}) OR target_id IN ({placeholders})) "
+                "ORDER BY weight DESC LIMIT 250",
+                tuple(ids) + tuple(ids),
+            )
+            roots_by_id = {item[0]: item[1] for item in frontier}
+            hops_by_id = {item[0]: item[2] for item in frontier}
+            candidates: list[tuple[float, str, str, str, int]] = []
+            candidate_ids: set[str] = set()
+            for edge in edges:
+                source = edge["source_id"]
+                target = edge["target_id"]
+                if source in roots_by_id:
+                    current, neighbor = source, target
+                elif target in roots_by_id:
+                    current, neighbor = target, source
+                else:
+                    continue
+                if neighbor in seen or neighbor in candidate_ids:
+                    continue
+                candidate_ids.add(neighbor)
+                candidates.append((
+                    float(edge["weight"]), neighbor, roots_by_id[current],
+                    str(edge["relation"]), hops_by_id[current] + 1,
+                ))
+            if not candidates:
+                break
+            remaining = limit - len(results)
+            candidates = candidates[: max(remaining * 2, remaining)]
+            candidate_ids = {item[1] for item in candidates}
+            if not candidate_ids:
+                break
+            candidate_placeholders = ",".join("?" for _ in candidate_ids)
+            rows = self.db.query(
+                f"SELECT * FROM memories WHERE id IN ({candidate_placeholders}) AND trust = 'trusted'",
+                tuple(candidate_ids),
+            )
+            trusted = {row["id"]: row for row in rows}
+            accepted: list[tuple[sqlite3.Row, str, str, int, float]] = []
+            for weight, neighbor, root_id, relation, hop in candidates:
+                row = trusted.get(neighbor)
+                if row is None or len(accepted) >= remaining:
+                    continue
+                accepted.append((row, root_id, relation, hop, weight))
+                seen.add(neighbor)
+            if not accepted:
+                break
+            accepted_ids = [item[0]["id"] for item in accepted]
+            accepted_placeholders = ",".join("?" for _ in accepted_ids)
+            self.db.execute(
+                f"UPDATE memories SET last_used_at = ? WHERE id IN ({accepted_placeholders}) "
+                "AND trust = 'trusted'",
+                (utc_now(), *accepted_ids),
+            )
+            verified_frontier: list[tuple[str, str, int]] = []
+            for row, root_id, relation, hop, weight in accepted:
+                # Conditional read-back closes the trust-change race before any
+                # neighbor is returned to a model-facing caller.
+                current = self.db.query_one(
+                    "SELECT * FROM memories WHERE id = ? AND trust = 'trusted'", (row["id"],)
+                )
+                if current is None:
+                    continue
+                results.append({
+                    **self._row(current), "hop": hop, "root_id": root_id,
+                    "relation": relation, "graph_weight": weight,
+                })
+                verified_frontier.append((row["id"], root_id, hop))
+            frontier = [item for item in verified_frontier if item[2] < depth]
+        return results[:limit]
 
     def review(
         self,
@@ -317,21 +434,31 @@ class MemoryStore:
         document_id: str,
         filename: str,
         expected_chunks: int,
+        expected_revision: str,
         confirmation: str,
     ) -> int:
-        """Trust every chunk of the exact document revision shown in the UI."""
+        """Trust every chunk of the exact content revision shown in the UI."""
         if confirmation != "TRUST DOCUMENT":
             raise ValueError("Type TRUST DOCUMENT exactly to approve this document for model recall.")
         if not isinstance(expected_chunks, int) or isinstance(expected_chunks, bool) or expected_chunks < 1:
             raise ValueError("Document chunk count is invalid.")
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_revision or ""):
+            raise ValueError("Document revision is invalid.")
         source = f"doc:{document_id}:{filename}"
         now = utc_now()
         with self.db.transaction() as conn:
-            rows = conn.execute("SELECT id FROM memories WHERE source = ?", (source,)).fetchall()
+            rows = conn.execute(
+                "SELECT id, content FROM memories WHERE source = ? ORDER BY id", (source,)
+            ).fetchall()
             if not rows:
                 return 0
-            if len(rows) != expected_chunks:
-                raise ValueError("Document chunks changed after they were displayed. Reload and review again.")
+            actual_revision = document_revision(
+                document_id, filename, [(row["id"], row["content"]) for row in rows]
+            )
+            if len(rows) != expected_chunks or not hmac.compare_digest(actual_revision, expected_revision):
+                raise ValueError(
+                    "Document content or revision changed after it was displayed. Reload and review again."
+                )
             conn.execute(
                 "UPDATE memories SET trust = 'trusted', trust_reason = 'user_reviewed_document', "
                 "reviewed_at = ?, updated_at = ? WHERE source = ?",

@@ -9,6 +9,7 @@ import backend.main as main
 from backend.data_lifecycle import DataLifecycle
 from backend.database import Database
 from backend.memory import MemoryStore
+from backend.memory_curation import MemoryCurator
 from backend.security import CredentialVault
 
 
@@ -19,7 +20,7 @@ def add_session(db: Database, session_id: str, timestamp: str) -> None:
     )
 
 
-def test_schema_three_migrates_legacy_columns_and_preserves_data(tmp_path) -> None:
+def test_schema_four_migrates_legacy_columns_and_preserves_data(tmp_path) -> None:
     path = tmp_path / "legacy.db"
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -41,7 +42,7 @@ def test_schema_three_migrates_legacy_columns_and_preserves_data(tmp_path) -> No
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 3
+    assert db.query_one("PRAGMA user_version")[0] == 4
     memory = db.query_one("SELECT * FROM memories WHERE id = 'legacy-memory'")
     assert memory["content"] == "Legacy retained fact"
     assert memory["last_used_at"] == memory["created_at"]
@@ -51,7 +52,7 @@ def test_schema_three_migrates_legacy_columns_and_preserves_data(tmp_path) -> No
     assert MemoryStore(db).recall("Legacy retained") == []
     provider_columns = {row["name"] for row in db.query("PRAGMA table_info(providers)")}
     assert "allow_private_network" in provider_columns
-    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3}
+    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4}
 
 
 def test_corrupt_database_is_never_overwritten(tmp_path) -> None:
@@ -77,6 +78,11 @@ def test_retention_is_opt_in_and_uses_last_activity(tmp_path) -> None:
     lifecycle = DataLifecycle(db)
     old_memory = memories.add("ancient comet trajectory", source="user")
     new_memory = memories.add("current compact summary preference", source="user")
+    feedback = MemoryCurator(db, memories).feedback(
+        old_memory["id"], "not_helpful", old_memory["content"]
+    )
+    assert feedback is not None and feedback["proposal"] is not None
+    proposal_id = feedback["proposal"]["id"]
     old_time = "2000-01-01T00:00:00+00:00"
     db.execute(
         "UPDATE memories SET created_at = ?, updated_at = ?, last_used_at = ? WHERE id = ?",
@@ -89,6 +95,7 @@ def test_retention_is_opt_in_and_uses_last_activity(tmp_path) -> None:
     db.set_settings({"session_retention_days": 30, "memory_retention_days": 30})
     assert lifecycle.apply_retention() == {"sessions": 1, "memories": 1}
     assert db.query_one("SELECT id FROM memories WHERE id = ?", (old_memory["id"],)) is None
+    assert db.query_one("SELECT id FROM memory_proposals WHERE id = ?", (proposal_id,)) is None
     assert db.query_one("SELECT id FROM memories WHERE id = ?", (new_memory["id"],)) is not None
     assert db.query_one("SELECT id FROM sessions WHERE id = 'old-session'") is None
     assert db.query_one("SELECT id FROM sessions WHERE id = 'new-session'") is not None
@@ -102,6 +109,11 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
     now = "2026-01-01T00:00:00+00:00"
     user_memory = memories.add("ordinary user fact", source="user")
     document_memory = memories.add("indexed document passage", source="doc:abc123def456:notes.txt")
+    feedback = MemoryCurator(db, memories).feedback(
+        document_memory["id"], "not_helpful", document_memory["content"]
+    )
+    assert feedback is not None and feedback["proposal"] is not None
+    proposal_id = feedback["proposal"]["id"]
     add_session(db, "session-to-clear", now)
     db.execute(
         "INSERT INTO reminders(id, title, due_at, created_at) VALUES ('reminder', 'Test', ?, ?)",
@@ -123,6 +135,7 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
     assert removed["removed"]["memories"] == 1
     assert db.query_one("SELECT id FROM memories WHERE id = ?", (user_memory["id"],)) is not None
     assert db.query_one("SELECT id FROM memories WHERE id = ?", (document_memory["id"],)) is None
+    assert db.query_one("SELECT id FROM memory_proposals WHERE id = ?", (proposal_id,)) is None
     assert db.query("SELECT * FROM memory_edges") == []
 
     with pytest.raises(ValueError, match="RESET"):
@@ -133,11 +146,11 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
     assert db.get_settings()["active_provider"] == "demo"
     result = lifecycle.clear("all", "RESET")
     assert result["scope"] == "all"
-    for table in ("sessions", "messages", "runs", "memories", "providers", "proposals", "reminders", "events", "desktop_features"):
+    for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "providers", "proposals", "reminders", "events", "desktop_features"):
         assert db.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"] == 0
     assert db.get_settings()["active_provider"] == "demo"
     assert db.get_settings()["memory_retention_days"] == 0
-    assert db.query_one("PRAGMA user_version")[0] == 3
+    assert db.query_one("PRAGMA user_version")[0] == 4
 
 
 def test_file_backed_credential_key_rotation_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,4 +212,4 @@ def test_retention_settings_validation_and_export_version(client: TestClient) ->
     accepted = client.patch("/api/settings", json={"memory_retention_days": 0, "session_retention_days": 0})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["retention_removed"] == {"sessions": 0, "memories": 0}
-    assert client.get("/api/export").json()["schema_version"] == 3
+    assert client.get("/api/export").json()["schema_version"] == 4

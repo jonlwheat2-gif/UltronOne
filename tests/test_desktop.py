@@ -14,6 +14,11 @@ from backend.desktop.weather import forecast
 
 
 def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert len(FEATURES) == 87
+    assert len({item["id"] for item in FEATURES}) == 87
+    assert sum(item["status"] == "ready" for item in FEATURES) == 11
+    assert sum(item["status"] == "partial" for item in FEATURES) == 19
+    assert sum(item["status"] == "planned" for item in FEATURES) == 57
     browser = client.get("/api/desktop/status").json()
     assert browser["native_shell"] is False
     floating = next(item for item in browser["features"] if item["id"] == "floating-orb")
@@ -40,6 +45,11 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert memory_trust["status"] == "partial"
     assert memory_trust["available"] is True
     assert memory_trust["controllable"] is False
+    memory_curation = next(item for item in status["features"] if item["id"] == "memory-curation")
+    assert memory_curation["status"] == "partial"
+    assert memory_curation["available"] is True
+    assert memory_curation["controllable"] is False
+    assert memory_curation["approval_required"] is True
 
 
 def test_feature_gates_and_system_telemetry(client: TestClient, native_shell: None) -> None:

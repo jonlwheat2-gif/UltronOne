@@ -100,6 +100,7 @@ class ToolRegistry:
                 {
                     "query": {"type": "string", "description": "What to recall"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                    "depth": {"type": "integer", "minimum": 0, "maximum": 2, "default": 1, "description": "Trusted graph hops; 0 disables expansion"},
                 },
                 ["query"],
             ),
@@ -305,8 +306,13 @@ class ToolRegistry:
                     raise ToolError(f"Argument '{key}' contains a tool that is not allowed.")
 
     async def _memory_search(self, args: dict[str, Any], context: ToolContext) -> Any:
-        results = self.memory.recall(str(args["query"]), int(args.get("limit", 5)))
-        return {"results": results, "count": len(results), "recall_policy": "trusted_only"}
+        results = self.memory.recall(
+            str(args["query"]), int(args.get("limit", 5)), int(args.get("depth", 1))
+        )
+        return {
+            "results": results, "count": len(results), "recall_policy": "trusted_only",
+            "graph_policy": "bounded_trusted_only",
+        }
 
     async def _memory_save(self, args: dict[str, Any], context: ToolContext) -> Any:
         settings = self.db.get_settings()

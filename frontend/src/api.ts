@@ -1,4 +1,4 @@
-import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats } from './types'
+import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, KnowledgeDocumentDetail, MemoryCurationProposal, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats } from './types'
 import { isNativeShell, nativeInvoke } from './native'
 
 const TOKEN_KEY = 'ultron-one-api-token'
@@ -85,12 +85,17 @@ export const api = {
   discoverModels: (payload: unknown) => request<{ models: string[] }>('/providers/models', json('POST', payload)),
   memories: (query = '') => request<{ memories: MemoryItem[]; stats: Stats['memory'] }>(`/memories${query ? `?query=${encodeURIComponent(query)}` : ''}`),
   knowledgeDocuments: () => request<{ documents: KnowledgeDocument[] }>('/knowledge/documents'),
-  ingestKnowledgeDocument: (filename: string, text: string | null, contentBase64: string | null = null) => request<{ document: { id: string; filename: string; chunks: number; created_at: string } }>('/knowledge/documents', json('POST', { filename, text, content_base64: contentBase64 })),
+  knowledgeDocument: (id: string) => request<{ document: KnowledgeDocumentDetail }>(`/knowledge/documents/${id}`),
+  ingestKnowledgeDocument: (filename: string, text: string | null, contentBase64: string | null = null) => request<{ document: KnowledgeDocument }>('/knowledge/documents', json('POST', { filename, text, content_base64: contentBase64 })),
   deleteKnowledgeDocument: (id: string) => request<{ deleted: boolean; chunks: number }>(`/knowledge/documents/${id}`, json('DELETE')),
   createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
   reviewMemory: (id: string, content: string, trust: 'trusted' | 'untrusted', confirmation: string) => request<{ memory: MemoryItem }>(`/memories/${id}/review`, json('POST', { expected_content: content, trust, confirmation })),
+  feedbackMemory: (id: string, content: string, signal: 'helpful' | 'not_helpful') => request<{ memory: MemoryItem; proposal: MemoryCurationProposal | null; changed: boolean }>(`/memories/${id}/feedback`, json('POST', { expected_content: content, signal })),
+  memoryCuration: () => request<{ proposals: MemoryCurationProposal[]; pending: number; policy: string }>('/memory/curation'),
+  organizeMemory: () => request<{ proposals: MemoryCurationProposal[]; created: number; applied: number }>('/memory/curation/organize', json('POST')),
+  reviewMemoryCuration: (id: string, approve: boolean, revision: string, confirmation: string) => request<{ proposal: MemoryCurationProposal }>(`/memory/curation/${id}/review`, json('POST', { approve, expected_revision: revision, confirmation })),
   deleteMemory: (id: string) => request<{ deleted: boolean }>(`/memories/${id}`, json('DELETE')),
-  reviewKnowledgeDocument: (id: string, filename: string, chunks: number, confirmation: string) => request<{ reviewed: boolean; chunks: number }>(`/knowledge/documents/${id}/review`, json('POST', { filename, chunks, confirmation })),
+  reviewKnowledgeDocument: (id: string, filename: string, chunks: number, revision: string, confirmation: string) => request<{ reviewed: boolean; chunks: number }>(`/knowledge/documents/${id}/review`, json('POST', { filename, chunks, revision, confirmation })),
   memoryGraph: () => request<MemoryGraph>('/memory/graph'),
   proposals: () => request<{ proposals: Proposal[]; counts: Stats['proposals']; capabilities: Capability[] }>('/proposals'),
   createProposal: (payload: unknown) => request<{ proposal: Proposal }>('/proposals', json('POST', payload)),

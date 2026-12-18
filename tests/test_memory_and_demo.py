@@ -11,7 +11,7 @@ def test_preference_inflection_has_lexical_match() -> None:
     assert lexical_score("my preferences", "I prefer concise updates") > 0
 
 
-def test_demo_memory_recall_roundtrip(client: TestClient, session_id: str) -> None:
+def test_demo_memory_requires_review_before_recall(client: TestClient, session_id: str) -> None:
     saved = client.post(
         "/api/chat",
         json={
@@ -22,7 +22,22 @@ def test_demo_memory_recall_roundtrip(client: TestClient, session_id: str) -> No
     )
     assert saved.status_code == 200, saved.text
     assert saved.json()["demo"] is True
-    assert "Saved to your local memory" in saved.json()["content"]
+    assert "Saved for local review" in saved.json()["content"]
+    pending = next(
+        item for item in client.get("/api/memories").json()["memories"]
+        if "concise updates and dark dashboards" in item["content"]
+    )
+    assert pending["trust"] == "auto"
+
+    blocked = client.post(
+        "/api/chat",
+        json={"session_id": session_id, "content": "Recall my preferences", "provider_id": "demo"},
+    )
+    assert "concise updates and dark dashboards" not in blocked.json()["content"]
+    reviewed = client.post(f"/api/memories/{pending['id']}/review", json={
+        "trust": "trusted", "expected_content": pending["content"], "confirmation": "TRUST",
+    })
+    assert reviewed.status_code == 200, reviewed.text
 
     recalled = client.post(
         "/api/chat",
@@ -31,7 +46,8 @@ def test_demo_memory_recall_roundtrip(client: TestClient, session_id: str) -> No
     assert recalled.status_code == 200, recalled.text
     content = recalled.json()["content"]
     assert "concise updates and dark dashboards" in content
-    assert "No local memories matched" not in content
+    assert "No trusted local memories" not in content
+    assert client.delete(f"/api/memories/{pending['id']}").status_code == 200
 
 
 def test_demo_chat_and_export_are_strict_json(client: TestClient, session_id: str) -> None:

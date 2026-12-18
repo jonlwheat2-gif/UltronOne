@@ -44,6 +44,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "persona": "Calm, precise, quietly ambitious. Be direct and helpful without claiming human feelings or consciousness.",
     "timezone": TIMEZONE,
     "auto_memory": False,
+    "memory_curation": False,
     "memory_retrieval": True,
     "self_evolution": True,
     "proactive_suggestions": False,

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from backend.agent import AgentRuntime
 from backend.database import Database
 from backend.evolution import ProposalStore
-from backend.memory import MemoryStore, memory_risks
+from backend.memory import MemoryStore, document_revision, memory_risks
 from backend.security import CredentialVault
 from backend.tools import ToolContext, ToolRegistry
 
@@ -78,7 +78,7 @@ def test_risky_explicit_write_starts_quarantined_but_can_be_reviewed(tmp_path) -
     assert reviewed is not None and reviewed["recallable"] is True
 
 
-def test_schema_two_rows_fail_closed_during_version_three_migration(tmp_path) -> None:
+def test_schema_two_rows_fail_closed_during_version_four_migration(tmp_path) -> None:
     path = tmp_path / "version-two.db"
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -101,15 +101,15 @@ def test_schema_two_rows_fail_closed_during_version_three_migration(tmp_path) ->
     )
     conn.close()
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 3
+    assert db.query_one("PRAGMA user_version")[0] == 4
     row = db.query_one("SELECT * FROM memories WHERE id = 'old'")
     assert row["trust"] == "auto"
     assert row["trust_reason"] == "legacy_unreviewed"
     assert MemoryStore(db).recall("Old version two") == []
     reopened = Database(path)
-    assert reopened.query_one("PRAGMA user_version")[0] == 3
+    assert reopened.query_one("PRAGMA user_version")[0] == 4
     assert reopened.query_one("SELECT trust FROM memories WHERE id = 'old'")[0] == "auto"
-    assert len(reopened.query("SELECT version FROM schema_migrations")) == 3
+    assert len(reopened.query("SELECT version FROM schema_migrations")) == 4
 
 
 @pytest.mark.asyncio
@@ -174,7 +174,7 @@ def test_imported_memory_requires_ui_review_before_demo_recall(client: TestClien
     assert client.delete(f"/api/memories/{item['id']}").status_code == 200
 
 
-def test_document_review_binds_filename_and_chunk_count(client: TestClient) -> None:
+def test_document_review_binds_exact_content_revision(client: TestClient) -> None:
     text = "Document trust review with unique vellum phrase"
     created = client.post("/api/knowledge/documents", json={"filename": "review-notes.md", "text": text})
     assert created.status_code == 201, created.text
@@ -182,9 +182,22 @@ def test_document_review_binds_filename_and_chunk_count(client: TestClient) -> N
     listing = next(row for row in client.get("/api/knowledge/documents").json()["documents"] if row["id"] == document["id"])
     assert listing["review_required"] is True
     assert listing["trusted_chunks"] == 0
-    base = {"filename": document["filename"], "chunks": document["chunks"]}
+    detail = client.get(f"/api/knowledge/documents/{document['id']}")
+    assert detail.status_code == 200, detail.text
+    expected_contents = {
+        row["content"] for row in client.get("/api/memories").json()["memories"]
+        if row["source"].startswith(f"doc:{document['id']}:")
+    }
+    assert len(detail.json()["document"]["items"]) == document["chunks"]
+    assert {item["content"] for item in detail.json()["document"]["items"]} == expected_contents
+    base = {
+        "filename": document["filename"],
+        "chunks": document["chunks"],
+        "revision": document["revision"],
+    }
     assert client.post(f"/api/knowledge/documents/{document['id']}/review", json={**base, "confirmation": "TRUST"}).status_code == 400
     assert client.post(f"/api/knowledge/documents/{document['id']}/review", json={**base, "chunks": document["chunks"] + 1, "confirmation": "TRUST DOCUMENT"}).status_code == 400
+    assert client.post(f"/api/knowledge/documents/{document['id']}/review", json={**base, "revision": "0" * 64, "confirmation": "TRUST DOCUMENT"}).status_code == 400
     reviewed = client.post(f"/api/knowledge/documents/{document['id']}/review", json={**base, "confirmation": "TRUST DOCUMENT"})
     assert reviewed.status_code == 200, reviewed.text
     assert reviewed.json()["chunks"] == document["chunks"]
@@ -192,3 +205,102 @@ def test_document_review_binds_filename_and_chunk_count(client: TestClient) -> N
     assert listing["review_required"] is False
     assert listing["trusted_chunks"] == document["chunks"]
     assert client.delete(f"/api/knowledge/documents/{document['id']}").status_code == 200
+
+
+def test_pre_version_three_trusted_value_is_still_demoted(tmp_path) -> None:
+    path = tmp_path / "legacy-trusted-column.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE memories (
+            id TEXT PRIMARY KEY, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT 'user', trust TEXT NOT NULL DEFAULT 'trusted',
+            trust_reason TEXT NOT NULL DEFAULT 'legacy_click', reviewed_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
+        );
+        INSERT INTO memories(
+            id, content, tags, source, trust, trust_reason, reviewed_at,
+            created_at, updated_at, last_used_at
+        ) VALUES (
+            'legacy-trusted', 'Legacy trusted-looking fact', '[]', 'user',
+            'trusted', 'legacy_click', '2024-01-01', '2024-01-01', '2024-01-01', '2024-01-01'
+        );
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.close()
+
+    db = Database(path)
+    row = db.query_one("SELECT * FROM memories WHERE id = 'legacy-trusted'")
+    assert row["trust"] == "auto"
+    assert row["trust_reason"] == "legacy_unreviewed"
+    assert row["reviewed_at"] is None
+    assert MemoryStore(db).recall("Legacy trusted-looking") == []
+
+
+def test_failed_migration_rolls_back_schema_and_data_changes(tmp_path) -> None:
+    path = tmp_path / "atomic-migration.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE memories (
+            id TEXT PRIMARY KEY, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT 'user', trust TEXT NOT NULL DEFAULT 'trusted',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
+        );
+        INSERT INTO memories(id, content, tags, source, trust, created_at, updated_at, last_used_at)
+        VALUES ('old', 'Must survive migration failure', '[]', 'user', 'trusted', '2024-01-01', '2024-01-01', '2024-01-01');
+        CREATE TRIGGER block_trust_migration BEFORE UPDATE OF trust ON memories
+        BEGIN SELECT RAISE(ABORT, 'intentional migration failure'); END;
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="preserved"):
+        Database(path)
+
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
+    assert "trust_reason" not in columns
+    assert "reviewed_at" not in columns
+    row = conn.execute("SELECT * FROM memories WHERE id = 'old'").fetchone()
+    assert row["content"] == "Must survive migration failure"
+    assert row["trust"] == "trusted"
+    tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "schema_migrations" not in tables
+    assert "memories_fts" not in tables
+    conn.close()
+
+
+def test_document_review_rejects_same_count_content_change(tmp_path) -> None:
+    db = Database(tmp_path / "document-revision.db")
+    store = MemoryStore(db)
+    document_id = "abc123def456"
+    filename = "notes.txt"
+    source = f"doc:{document_id}:{filename}"
+    item = store.add("Original exact document text", source=source, trust="auto")
+    revision = document_revision(document_id, filename, [(item["id"], item["content"])])
+    db.execute("UPDATE memories SET content = ? WHERE id = ?", ("Edited text with the same chunk count", item["id"]))
+
+    with pytest.raises(ValueError, match="content or revision changed"):
+        store.review_document(document_id, filename, 1, revision, "TRUST DOCUMENT")
+    assert store.recall("Edited text") == []
+    assert db.query_one("SELECT trust FROM memories WHERE id = ?", (item["id"],))[0] == "auto"
+
+
+def test_store_and_manual_api_writes_default_to_pending(tmp_path, client: TestClient) -> None:
+    store = MemoryStore(Database(tmp_path / "default-pending.db"))
+    item = store.add("No source label implies trust", source="user")
+    assert item["trust"] == "auto"
+    assert item["review_required"] is True
+    assert store.recall("source label") == []
+
+    response = client.post("/api/memories", json={"content": "Manual UI fact pending unique zynth", "tags": []})
+    assert response.status_code == 201, response.text
+    manual = response.json()["memory"]
+    assert manual["trust"] == "auto"
+    assert manual["recallable"] is False
+    assert client.delete(f"/api/memories/{manual['id']}").status_code == 200
