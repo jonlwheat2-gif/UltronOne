@@ -48,14 +48,29 @@ export interface MemoryItem {
   content: string
   tags: string[]
   source: string
+  trust: string
+  trust_reason: string
+  reviewed_at?: string | null
+  recallable: boolean
+  review_required: boolean
   created_at: string
   updated_at: string
   last_used_at?: string | null
   score?: number
 }
 
+export interface KnowledgeDocument {
+  id: string
+  filename: string
+  chunks: number
+  trusted_chunks: number
+  quarantined_chunks: number
+  review_required: boolean
+  created_at: string
+}
+
 export interface MemoryGraph {
-  nodes: Array<{ id: string; label: string; group: string; created_at: string }>
+  nodes: Array<{ id: string; label: string; group: string; trust: string; created_at: string }>
   links: Array<{ source: string; target: string; relation: string; weight: number }>
 }
 
@@ -91,6 +106,11 @@ export interface Settings {
   self_evolution: boolean
   proactive_suggestions: boolean
   voice_replies: boolean
+  voice_push_to_talk: boolean
+  voice_input_language: string
+  voice_reply_voice: string
+  voice_reply_rate: number
+  voice_reply_pitch: number
   provider_failover: boolean
   session_retention_days: number
   memory_retention_days: number
@@ -107,7 +127,16 @@ export interface ActivityEvent {
 }
 
 export interface Stats {
-  memory: { memories: number; connections: number; latest: string | null }
+  memory: {
+    memories: number
+    connections: number
+    latest: string | null
+    trusted: number
+    pending: number
+    quarantined: number
+    unknown: number
+    recall_policy: string
+  }
   proposals: { pending: number; active: number; rejected: number; archived: number }
   capabilities: number
   sessions: number

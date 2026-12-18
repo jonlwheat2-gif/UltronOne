@@ -1,4 +1,4 @@
-import type { Capability, DesktopStatus, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats, ActivityEvent } from './types'
+import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats } from './types'
 import { isNativeShell, nativeInvoke } from './native'
 
 const TOKEN_KEY = 'ultron-one-api-token'
@@ -84,11 +84,13 @@ export const api = {
   testProviderPayload: (payload: unknown) => request<any>('/providers/test', json('POST', payload)),
   discoverModels: (payload: unknown) => request<{ models: string[] }>('/providers/models', json('POST', payload)),
   memories: (query = '') => request<{ memories: MemoryItem[]; stats: Stats['memory'] }>(`/memories${query ? `?query=${encodeURIComponent(query)}` : ''}`),
-  knowledgeDocuments: () => request<{ documents: Array<{ id: string; filename: string; chunks: number; created_at: string }> }>('/knowledge/documents'),
+  knowledgeDocuments: () => request<{ documents: KnowledgeDocument[] }>('/knowledge/documents'),
   ingestKnowledgeDocument: (filename: string, text: string | null, contentBase64: string | null = null) => request<{ document: { id: string; filename: string; chunks: number; created_at: string } }>('/knowledge/documents', json('POST', { filename, text, content_base64: contentBase64 })),
   deleteKnowledgeDocument: (id: string) => request<{ deleted: boolean; chunks: number }>(`/knowledge/documents/${id}`, json('DELETE')),
   createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
+  reviewMemory: (id: string, content: string, trust: 'trusted' | 'untrusted', confirmation: string) => request<{ memory: MemoryItem }>(`/memories/${id}/review`, json('POST', { expected_content: content, trust, confirmation })),
   deleteMemory: (id: string) => request<{ deleted: boolean }>(`/memories/${id}`, json('DELETE')),
+  reviewKnowledgeDocument: (id: string, filename: string, chunks: number, confirmation: string) => request<{ reviewed: boolean; chunks: number }>(`/knowledge/documents/${id}/review`, json('POST', { filename, chunks, confirmation })),
   memoryGraph: () => request<MemoryGraph>('/memory/graph'),
   proposals: () => request<{ proposals: Proposal[]; counts: Stats['proposals']; capabilities: Capability[] }>('/proposals'),
   createProposal: (payload: unknown) => request<{ proposal: Proposal }>('/proposals', json('POST', payload)),

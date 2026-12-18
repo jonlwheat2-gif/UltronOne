@@ -48,6 +48,11 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "self_evolution": True,
     "proactive_suggestions": False,
     "voice_replies": False,
+    "voice_push_to_talk": False,
+    "voice_input_language": "en-US",
+    "voice_reply_voice": "",
+    "voice_reply_rate": 1.0,
+    "voice_reply_pitch": 1.0,
     "provider_failover": False,
     # Zero keeps data indefinitely. Nonzero retention is always opt-in.
     "session_retention_days": 0,

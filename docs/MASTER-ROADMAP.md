@@ -1,6 +1,6 @@
 # ULTRON ONE — Master implementation plan
 
-**Purpose:** one consolidated gap analysis for the next complete implementation phase. This plan is based on the current root-level codebase, its 84-entry capability catalog, the inspected OpenUltron and AbuZar-Ansarii/Ultron repositories, and the validation evidence recorded in `docs/VALIDATION.md`. It is a plan, not a claim that every upstream README capability has been independently validated.
+**Purpose:** one consolidated gap analysis for the next complete implementation phase. This plan is based on the current root-level codebase, its 86-entry implementation catalog, the inspected OpenUltron and AbuZar-Ansarii/Ultron repositories, and the validation evidence recorded in `docs/VALIDATION.md`. `docs/FULL-FEATURE-INTEGRATION.md` is the broader target map for every discovered reference capability, including connectors, channels, engines, and developer-platform subsystems not yet represented in the implementation catalog. These are plans, not claims that upstream README capabilities work here.
 
 ## 1. Current baseline
 
@@ -8,7 +8,7 @@ The current application is a personal, local-first desktop agent with a React/Vi
 
 Provider setup supports manual model IDs and discovered IDs. Opt-in provider failover was merged in PR #4: it retries another saved provider only when the active provider fails before any tool executes; it is disabled by default and does not apply to manually chosen providers.
 
-At the current catalog snapshot: **84 capabilities — 11 ready, 16 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
+At the current catalog snapshot: **86 capabilities — 11 ready, 18 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
 
 ## 2. Research findings from the reference projects
 
@@ -22,7 +22,7 @@ Its README presents 51 auto-discovered actions grouped around self-evolution, pr
 
 ### Integration principle
 
-The downloaded inventories are not yet an exhaustive feature-by-feature parity matrix. Deep comparison of implementations, safety behavior, dependencies, and tests remains ongoing; README action counts must not be treated as completed integrations.
+`docs/FULL-FEATURE-INTEGRATION.md` now maps the current catalog, all 54 AbuZar action/helper files, and OpenUltron's additional connectors, channels, engines, tools, and developer-platform subsystems into delivery waves. The source review found both reusable patterns and concrete reasons not to import modules unchanged, including shell construction, false-success returns, volatile timers/undo, broad OAuth scopes, an incomplete Gmail callback, hard-coded Pilot routing, and unbounded expression risks. README action counts and upstream checks must not be treated as completed integrations here.
 
 Use upstream projects as capability and UX references. Continue the safer design already in this project: declarative skills instead of executing generated Python; allowlisted tools; provider choice visible to the user; no implicit cloud fallback; local-only processing for sensitive screen/audio/biometric data unless explicitly approved; and human confirmation before irreversible actions.
 
@@ -48,9 +48,17 @@ This branch adds an incremental A5/A6/A7 slice rather than declaring those roadm
 - Per-provider private/LAN opt-in, public-HTTPS rules, blocked metadata/reserved/tunneled destinations, redirect/environment-proxy refusal, and DNS-pinned provider, discovery, search, and weather transports. Future adapters still need explicit onboarding to this policy.
 - Schema-v2 migration scaffolding, memory last-used timestamps, opt-in session/memory retention, typed-confirmation scoped/full clears, active-writer cancellation after confirmation, dynamic-skill deactivation on full reset, and file-backed key rotation after credential removal. Workspace files and external master keys are not deleted or rotated.
 - Retention/reset/provider-permission UI, bounded dependency-free search-result parsing, focused Ruff checks, Python/npm audits, and Linux/Windows CI gate definitions. The Windows workflow now installs test requirements before invoking pytest.
-- Local evidence: 77 tests, frontend build, Ruff, compileall, and point-in-time Python/npm audits passed on Linux/Python 3.11. Rust compilation, Tauri launch, Python 3.12, real external providers, interactive UI, PyInstaller, Windows CI/installers, and Windows hardware behavior remain unverified. See `docs/VALIDATION.md`.
+- Evidence at the PR #6 merge: 77 backend tests, frontend build, Ruff, compileall, and point-in-time Python/npm audits passed on Linux/Python 3.11. PR #6 and post-merge Windows runs then passed remote tests and packaged-sidecar smoke testing but failed the MSI/NSIS installer step. The remote annotations did not expose the bundler root cause. PR #7's Linux job `155508370560` passed on Python 3.12/Node 22; Windows job `155508371161` again passed tests and sidecar smoke, failed MSI/NSIS bundling, and uploaded diagnostic artifact `17271979472`. The sandbox artifact download still ended in EOF, so the root cause remains unknown rather than guessed. Rust compilation, Tauri launch, real external providers, interactive UI, installers, and Windows hardware behavior remain unverified. See `docs/VALIDATION.md`.
 
-These changes do not satisfy the clean-machine/native exit criteria and do not change the 84-entry catalog counts without separate capability-level evidence.
+These changes do not satisfy the clean-machine/native exit criteria. Catalog counts change only with separate capability-level evidence.
+
+#### Current full-feature slice — browser voice and complete target map
+
+The user-selected target is all discovered capabilities from both references, delivered through the waves in `docs/FULL-FEATURE-INTEGRATION.md`. The first capability slice adds validated voice settings, editable interim/final transcripts, click and hold-to-talk modes, dictation language, browser voice/rate/pitch selection, stale-session protection, interruptible replies, permission/network error messages, and explicit vendor-processing disclosure. It does not record dictation audio or send transcripts automatically. The npm development/preview scripts no longer override Vite's loopback-only host, and root `npm test` now runs backend and frontend tests.
+
+Current evidence is **101 backend tests plus 11 frontend tests**, TypeScript/Vite production build, Ruff, compileall, and zero known npm vulnerabilities at check time. Browser voice remains **partial**: no real microphone, browser-vendor recognition, speech output, interactive UI, or Windows hardware test has occurred. Native offline STT/TTS, wake word, and Voice ID remain planned.
+
+The following memory slice adds schema-v3 provenance (`trusted`, `auto`/pending, and `untrusted`/quarantined), fail-closed legacy migration, exact-content and exact-document typed review, an inline native-friendly review panel, and a separate trusted-only recall path for agent prompts, memory tools, and deterministic demo recall. Local inspection still searches all rows and does not update retention usage. Agent-derived, imported, legacy, and new document rows require review; narrow heuristic risk flags can quarantine text but are not a complete injection defense. Export schema v3 never restores trust on import. Memory trust remains **partial** pending interactive/native review and real provider-egress validation. The catalog is therefore **86 entries: 11 ready / 18 partial / 57 planned**, not a parity claim.
 
 ### B. Provider and model independence — core product requirement
 

@@ -2,25 +2,27 @@
 
 A personal, local-first agent workstation combining ideas from OpenUltron and AbuZar-Ansarii/Ultron. The current implementation uses a React frontend, a loopback FastAPI runtime, SQLite persistence, encrypted BYOK credentials, provider-independent HTTP adapters, and a Tauri 2 native shell with a packaged Python sidecar.
 
-**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for validation evidence, `docs/MASTER-ROADMAP.md` for the consolidated capability gap analysis and implementation sequence, and `backend/desktop/catalog.py` for the capability-by-capability registry.
+**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for validation evidence, `docs/FULL-FEATURE-INTEGRATION.md` for the complete reference-feature target and delivery waves, `docs/MASTER-ROADMAP.md` for the consolidated gap analysis, and `backend/desktop/catalog.py` for the capability-by-capability implementation registry.
 
 ## Current experience
 
 - Persistent conversations, local memory/search/graph inspection, user-selected TXT/Markdown/CSV/RST/JSON/PDF/DOCX/PPTX document indexing, activity events, and cancellable agent runs.
+- Schema-v3 memory provenance with trusted, pending, and quarantined states; exact-content/document review; trusted-only agent/tool/demo recall; and fail-closed migration for legacy rows. Local inspection remains available, while imported and agent-derived rows require review before provider context.
 - Deterministic local demo mode that requires no provider key or network model.
 - BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API. Custom compatible endpoints can list available models from `/models`, while manual model IDs remain supported for providers with nonstandard catalogs. Optional provider failover retries before any tools run and never applies to a manually selected chat provider.
 - Supervised, declarative skill proposals; generated Python is not hot-loaded.
 - Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
 - Responsive main UI plus a separate floating-HUD entry point; selected text, PDF/DOCX, and PowerPoint files can be indexed into local memory search, and versioned JSON exports can be merged back without importing credentials or replayable tool traces.
 - Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
+- Optional browser dictation with editable transcripts, click/hold-to-talk modes, language selection, and clear vendor-processing disclosure; optional browser speech replies with voice/rate/pitch selection and interruption. Real microphone and speech-output validation is still pending.
 - Loopback host/origin guards, HTTP/WebSocket authentication when configured, per-provider private/LAN opt-in, DNS-pinned provider/discovery/search/weather transports, opt-in retention, confirmation-gated data clears, and file-backed credential-key rotation.
-- An explicit 84-capability parity catalog: **11 ready / 16 partial / 57 planned** at this backup.
+- An explicit 86-capability implementation catalog: **11 ready / 18 partial / 57 planned**. The broader reference-feature target is tracked separately in `docs/FULL-FEATURE-INTEGRATION.md`.
 
 High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
 
 ## Development
 
-Prerequisites: Node.js 20.11+, Python 3.12+, and Rust stable for native work. Windows native builds also require Microsoft C++ Build Tools and WebView2.
+Prerequisites: Node.js 22.12+, Python 3.12+, and Rust stable for native work. Windows native builds also require Microsoft C++ Build Tools and WebView2.
 
 ```bash
 npm ci
@@ -56,9 +58,9 @@ npm run build
 npm run tauri:build -- --bundles msi,nsis
 ```
 
-The sidecar script builds and smoke-tests a self-contained Python executable before Tauri bundles it. Generated executables are intentionally not stored in Git. `.github/workflows/windows-desktop.yml` defines the Windows CI build and uploads unsigned MSI/NSIS artifacts.
+The sidecar script builds and smoke-tests a self-contained Python executable before Tauri bundles it. Generated executables are intentionally not stored in Git. `.github/workflows/windows-desktop.yml` defines the Windows CI build and uploads unsigned MSI/NSIS artifacts. Post-merge Windows runs passed tests and sidecar smoke testing but failed the MSI/NSIS step; this branch adds verbose logging and a failure diagnostic artifact so the bundler error can be identified rather than guessed.
 
-No installer had been produced at backup time. Installer signing, Microsoft SmartScreen behavior, microphone, tray, global shortcut, autostart, notifications, UI automation, and actual Windows sidecar startup still require validation on Windows.
+No installer has been produced or validated. Installer signing, Microsoft SmartScreen behavior, microphone, tray, global shortcut, autostart, notifications, UI automation, and actual Windows sidecar startup still require validation on Windows.
 
 ## Data and credentials
 
@@ -66,7 +68,7 @@ Runtime data defaults to `data/` in development. Packaged launches receive per-u
 
 Public provider endpoints require HTTPS. Loopback model servers are allowed; private/LAN endpoints require a separate per-provider opt-in. Metadata, reserved, multicast, and transition-tunneled destinations are blocked. Provider completion/discovery, web search, and weather disable redirects and environment proxies and pin connections to validated DNS answers. Future network adapters must apply the same policy explicitly.
 
-Retention is off by default. Settings provides opt-in conversation/memory retention and typed-confirmation clears for bounded app data. Clear/reset cancels active runs only after confirmation and does not delete dedicated workspace files. Clearing providers rotates a file-backed local key after credential removal; an externally managed `ULTRON_MASTER_KEY` is never changed. Imports do not enable retention or restore providers, credentials, active skills, or tool traces.
+Retention is off by default. Settings provides opt-in conversation/memory retention and typed-confirmation clears for bounded app data. Clear/reset cancels active runs only after confirmation and does not delete dedicated workspace files. Clearing providers rotates a file-backed local key after credential removal; an externally managed `ULTRON_MASTER_KEY` is never changed. Imports do not enable retention or restore providers, credentials, active skills, tool traces, or memory trust. Imported memories and document chunks remain pending until you review the exact content.
 
 Do not upload `data/`, `.env`, `.master.key`, virtual environments, or runtime databases to a shared backup. The Drive archive script excludes them.
 

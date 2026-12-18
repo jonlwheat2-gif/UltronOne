@@ -10,11 +10,14 @@ import {
   Plus,
   Save,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { MemoryGraph, MemoryItem, Stats } from '../types'
+import { memoryReviewPhrase, memoryTrustClass, memoryTrustLabel } from '../memoryTrust'
+import type { KnowledgeDocument, MemoryGraph, MemoryItem, Stats } from '../types'
 
 interface MemoryPageProps {
   dataVersion: number
@@ -24,10 +27,10 @@ interface MemoryPageProps {
 
 export default function MemoryPage({ dataVersion, onDataChange, notify }: MemoryPageProps) {
   const [memories, setMemories] = useState<MemoryItem[]>([])
-  const [documents, setDocuments] = useState<Array<{ id: string; filename: string; chunks: number; created_at: string }>>([])
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>([])
   const [ingesting, setIngesting] = useState(false)
   const [graph, setGraph] = useState<MemoryGraph>({ nodes: [], links: [] })
-  const [stats, setStats] = useState<Stats['memory']>({ memories: 0, connections: 0, latest: null })
+  const [stats, setStats] = useState<Stats['memory']>({ memories: 0, connections: 0, latest: null, trusted: 0, pending: 0, quarantined: 0, unknown: 0, recall_policy: 'trusted_only' })
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -36,6 +39,9 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
   const [tags, setTags] = useState('')
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [memoryReview, setMemoryReview] = useState<{ item: MemoryItem; trust: 'trusted' | 'untrusted' } | null>(null)
+  const [documentReview, setDocumentReview] = useState<KnowledgeDocument | null>(null)
+  const [reviewConfirmation, setReviewConfirmation] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -69,6 +75,7 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
   }, [graph.nodes])
 
   const selected = memories.find((item) => item.id === selectedId) || graph.nodes.find((node) => node.id === selectedId)
+  const reviewPhrase = memoryReview ? memoryReviewPhrase(memoryReview.trust) : memoryReviewPhrase('document')
 
   const addMemory = async () => {
     if (!content.trim()) return
@@ -79,7 +86,7 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
       setTags('')
       setShowAdd(false)
       setSelectedId(result.memory.id)
-      notify('Memory saved locally.')
+      notify(result.memory.recallable ? 'Trusted memory saved locally.' : 'Memory quarantined for review; it will not be recalled until you trust it.')
       onDataChange()
       await load()
     } catch (error) {
@@ -122,6 +129,50 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
     }
   }
 
+  const beginMemoryReview = (item: MemoryItem, trust: 'trusted' | 'untrusted') => {
+    setDocumentReview(null)
+    setMemoryReview({ item, trust })
+    setReviewConfirmation('')
+  }
+
+  const beginDocumentReview = (document: KnowledgeDocument) => {
+    setMemoryReview(null)
+    setDocumentReview(document)
+    setReviewConfirmation('')
+  }
+
+  const cancelReview = () => {
+    if (busy) return
+    setMemoryReview(null)
+    setDocumentReview(null)
+    setReviewConfirmation('')
+  }
+
+  const submitReview = async () => {
+    if (!memoryReview && !documentReview) return
+    setBusy(true)
+    try {
+      if (memoryReview) {
+        const { item, trust } = memoryReview
+        const result = await api.reviewMemory(item.id, item.content, trust, reviewConfirmation)
+        notify(trust === 'trusted' ? 'Memory trusted for model recall.' : 'Memory quarantined and excluded from model recall.')
+        setSelectedId(result.memory.id)
+      } else if (documentReview) {
+        await api.reviewKnowledgeDocument(documentReview.id, documentReview.filename, documentReview.chunks, reviewConfirmation)
+        notify(`Trusted ${documentReview.chunks} reviewed document chunks for model recall.`)
+      }
+      setMemoryReview(null)
+      setDocumentReview(null)
+      setReviewConfirmation('')
+      onDataChange()
+      await load()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not review the selected data.', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const removeDocument = async (document: typeof documents[number]) => {
     if (!window.confirm(`Remove ${document.filename} and all of its indexed chunks?`)) return
     try {
@@ -153,7 +204,7 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
         <div>
           <div className="eyebrow">PROJECT CEREBRO <span className="eyebrow-divider">/</span> LOCAL KNOWLEDGE GRAPH</div>
           <h1>Memory that stays yours.</h1>
-          <p>Facts, preferences, and connections are stored in local SQLite. Recall uses FTS and lightweight lexical matching—no embedding provider required.</p>
+          <p>Facts, preferences, and connections are stored in local SQLite. Local inspection uses FTS and lexical matching; only explicitly trusted rows enter model context.</p>
         </div>
         <div className="memory-header-actions">
           <label className={`secondary-button ${ingesting ? 'is-disabled' : ''}`}>
@@ -170,10 +221,16 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
         <div className="metric-card"><div className="metric-card__icon metric-card__icon--amber"><Clock3 size={18} /></div><div><strong>{stats.latest ? new Date(stats.latest).toLocaleDateString() : '—'}</strong><span>Latest imprint</span></div><small>Persisted across restarts</small></div>
       </section>
 
+      <section className="memory-trust-summary" aria-label="Memory recall trust summary">
+        <ShieldCheck size={18} />
+        <div><strong>{stats.trusted} trusted for model recall</strong><span>{stats.pending} pending review · {stats.quarantined} quarantined · {stats.unknown} unknown/blocked</span></div>
+        <p>Searching this page inspects local data and does not mark it as used. Agent, import, legacy, and document rows require review before provider context.</p>
+      </section>
+
       <section className="panel knowledge-panel">
         <div className="panel-heading"><div><div className="eyebrow">SELECTED DOCUMENTS</div><h3>Local knowledge index</h3></div><FileText size={18} /></div>
-        <p className="muted-copy">TXT, Markdown, CSV, RST, and JSON text files up to 150 KB plus PDF/DOCX/PPTX files up to 5 MB are parsed locally and chunked into search. The original file is not retained. If memory retrieval is enabled, relevant indexed text may be included in prompts sent to your selected provider.</p>
-        {documents.length ? <div className="knowledge-document-list">{documents.map((document) => <article key={document.id} className="knowledge-document"><div><strong>{document.filename}</strong><small>{document.chunks} chunks · indexed {new Date(document.created_at).toLocaleDateString()}</small></div><button className="icon-button icon-button--small" onClick={() => void removeDocument(document)} aria-label={`Remove ${document.filename}`}><Trash2 size={14} /></button></article>)}</div> : <p className="knowledge-empty">No documents indexed. Choose a text file to add it to local recall.</p>}
+        <p className="muted-copy">TXT, Markdown, CSV, RST, and JSON text files up to 150 KB plus PDF/DOCX/PPTX files up to 5 MB are parsed locally and chunked into inspection search. The original file is not retained. New chunks are pending review and are not sent to a provider until you trust the exact document revision.</p>
+        {documents.length ? <div className="knowledge-document-list">{documents.map((document) => <article key={document.id} className="knowledge-document"><div><strong>{document.filename}</strong><small>{document.chunks} chunks · {document.trusted_chunks} trusted · indexed {new Date(document.created_at).toLocaleDateString()}</small>{document.review_required && <span className="memory-trust memory-trust--auto">Review required before model recall</span>}</div><div className="knowledge-document__actions">{document.review_required && <button className="text-button" disabled={busy} onClick={() => beginDocumentReview(document)}><ShieldCheck size={13} /> Review & trust</button>}<button className="icon-button icon-button--small" onClick={() => void removeDocument(document)} aria-label={`Remove ${document.filename}`}><Trash2 size={14} /></button></div></article>)}</div> : <p className="knowledge-empty">No documents indexed. Choose a text file to add it to local inspection search.</p>}
       </section>
 
       {showAdd && (
@@ -187,6 +244,17 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
         </section>
       )}
 
+      {(memoryReview || documentReview) && (
+        <section className="panel memory-review-panel" role="dialog" aria-labelledby="memory-review-title">
+          <div className="panel-heading"><div><div className="eyebrow">EXPLICIT USER REVIEW</div><h3 id="memory-review-title">{memoryReview ? `${memoryReview.trust === 'trusted' ? 'Trust' : 'Quarantine'} exact memory` : `Review ${documentReview?.filename}`}</h3></div><ShieldAlert size={19} /></div>
+          <p className="muted-copy">{memoryReview?.trust === 'trusted' || documentReview ? 'Trusted content may be included in prompts sent to your selected provider when memory retrieval is enabled. Review the exact text and confirm that you intend this egress.' : 'This excludes the exact memory from subsequent model recall. Existing conversation history is not rewritten.'}</p>
+          {memoryReview && <p className="memory-review-preview">{memoryReview.item.content}</p>}
+          {documentReview && <p className="memory-review-preview">{documentReview.chunks} chunks · {documentReview.trusted_chunks} currently trusted. The backend rejects the review if the filename or chunk count changed.</p>}
+          <label className="field"><span>Type {reviewPhrase} exactly</span><input autoFocus value={reviewConfirmation} onChange={(event) => setReviewConfirmation(event.target.value)} autoComplete="off" /></label>
+          <div className="memory-review-panel__actions"><button className="secondary-button" onClick={cancelReview} disabled={busy}>Cancel</button><button className="primary-button" onClick={() => void submitReview()} disabled={busy || reviewConfirmation !== reviewPhrase}>{busy ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />} Confirm review</button></div>
+        </section>
+      )}
+
       <div className="memory-layout">
         <section className="panel memory-list-panel">
           <div className="panel-heading"><div><div className="eyebrow">IMPRINT INDEX</div><h3>Local memories</h3></div><span className="count-badge">{memories.length}</span></div>
@@ -197,10 +265,16 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
             {loading ? <div className="loading-state"><LoaderCircle className="spin" size={20} /> Reading local index…</div> : memories.length === 0 ? (
               <div className="empty-state"><Brain size={28} /><h3>{activeQuery ? 'No matching imprints' : 'A quiet graph, for now'}</h3><p>{activeQuery ? 'Try a broader phrase or clear the search.' : 'Add a fact manually or ask Ultron to remember something in chat.'}</p>{!activeQuery && <button className="text-button" onClick={() => setShowAdd(true)}>Create the first memory <span>↗</span></button>}</div>
             ) : memories.map((item) => (
-              <article key={item.id} className={`memory-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
+              <article key={item.id} className={`memory-item ${selectedId === item.id ? 'is-selected' : ''} memory-item--${memoryTrustClass(item.trust)}`} onClick={() => setSelectedId(item.id)}>
                 <div className="memory-item__top"><span className="memory-source">{item.source}</span><time>{new Date(item.created_at).toLocaleDateString()}</time><button className="icon-button icon-button--small" onClick={(event) => { event.stopPropagation(); void removeMemory(item.id) }} aria-label="Delete memory"><Trash2 size={13} /></button></div>
+                <span className={`memory-trust memory-trust--${memoryTrustClass(item.trust)}`}>{item.recallable ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}{memoryTrustLabel(item.trust)}</span>
                 <p>{item.content}</p>
                 {!!item.tags.length && <div className="tag-list">{item.tags.map((tag) => <span key={tag}>#{tag}</span>)}</div>}
+                {!!item.trust_reason && <small className="memory-trust-reason">{item.trust_reason.replaceAll('_', ' ')}</small>}
+                <div className="memory-review-actions" onClick={(event) => event.stopPropagation()}>
+                  {!item.recallable && <button className="text-button" disabled={busy} onClick={() => beginMemoryReview(item, 'trusted')}><ShieldCheck size={13} /> Trust exact text</button>}
+                  {item.trust !== 'untrusted' && <button className="text-button text-button--warning" disabled={busy} onClick={() => beginMemoryReview(item, 'untrusted')}><ShieldAlert size={13} /> Quarantine</button>}
+                </div>
                 {typeof item.score === 'number' && item.score > 0 && <div className="relevance-line"><span style={{ width: `${Math.min(100, item.score * 100)}%` }} /></div>}
               </article>
             ))}
