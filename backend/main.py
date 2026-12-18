@@ -424,6 +424,33 @@ async def test_unsaved_provider(payload: ProviderPayload) -> dict[str, Any]:
     return await test_provider_config(config)
 
 
+@router.post("/providers/models")
+async def discover_provider_models(payload: ProviderPayload) -> dict[str, Any]:
+    """Discover model IDs from OpenAI-compatible endpoints without saving credentials."""
+    if payload.kind not in {"openai", "openai_compatible", "ollama"}:
+        raise HTTPException(status_code=400, detail="Model discovery is available for OpenAI-compatible endpoints.")
+    base_url = payload.base_url.strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")) or "?" in base_url or "#" in base_url:
+        raise HTTPException(status_code=400, detail="Enter a valid HTTP(S) base URL without query parameters.")
+    headers = {"Accept": "application/json"}
+    if payload.api_key:
+        headers["Authorization"] = f"Bearer {payload.api_key.strip()}"
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+            response = await client.get(f"{base_url}/models", headers=headers)
+        response.raise_for_status()
+        body = response.json()
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Model discovery timed out.") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Could not load models: {exc}") from exc
+    entries = body.get("data", body.get("models", [])) if isinstance(body, dict) else []
+    models = sorted({str(item.get("id") or item.get("name") or "").strip() for item in entries if isinstance(item, dict)} - {""})
+    if not models:
+        raise HTTPException(status_code=502, detail="The endpoint responded, but did not return any model IDs.")
+    return {"models": models}
+
+
 @router.get("/sessions")
 async def list_sessions() -> dict[str, Any]:
     rows = db.query(

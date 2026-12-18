@@ -8,7 +8,7 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 
 - Persistent conversations, local memory/search/graph inspection, activity events, and cancellable agent runs.
 - Deterministic local demo mode that requires no provider key or network model.
-- BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API.
+- BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API. Custom compatible endpoints can list available models from `/models`, while manual model IDs remain supported for providers with nonstandard catalogs.
 - Supervised, declarative skill proposals; generated Python is not hot-loaded.
 - Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
 - Responsive main UI plus a separate floating-HUD entry point.
