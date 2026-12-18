@@ -2,7 +2,7 @@
 
 A personal, local-first agent workstation combining ideas from OpenUltron and AbuZar-Ansarii/Ultron. The current implementation uses a React frontend, a loopback FastAPI runtime, SQLite persistence, encrypted BYOK credentials, provider-independent HTTP adapters, and a Tauri 2 native shell with a packaged Python sidecar.
 
-**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for the exact backup-time evidence and `backend/desktop/catalog.py` for the capability-by-capability registry.
+**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for validation evidence, `docs/MASTER-ROADMAP.md` for the consolidated capability gap analysis and implementation sequence, and `backend/desktop/catalog.py` for the capability-by-capability registry.
 
 ## Current experience
 
