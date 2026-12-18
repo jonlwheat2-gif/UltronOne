@@ -113,6 +113,53 @@ async def test_provider_transports(
     assert seen[0].headers["content-type"] == "application/json"
 
 
+@pytest.mark.asyncio
+async def test_opt_in_failover_happens_before_tools_and_is_reported(
+    client: TestClient, session_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.agent as agent_module
+    from backend.providers import ModelResponse
+
+    def add_provider(name: str, active: bool) -> str:
+        response = client.post("/api/providers", json={
+            "name": name, "kind": "openai_compatible",
+            "base_url": "https://provider.invalid/v1", "model": "test-model",
+            "make_active": active,
+        })
+        assert response.status_code == 201, response.text
+        return response.json()["provider"]["id"]
+
+    primary_id = add_provider("Primary failure test", True)
+    backup_id = add_provider("Backup success test", False)
+    main.db.set_settings({"provider_failover": True})
+    calls: list[str] = []
+
+    class FakeAdapter:
+        def __init__(self, provider_id: str):
+            self.provider_id = provider_id
+
+        async def complete(self, messages, tools):
+            calls.append(self.provider_id)
+            if self.provider_id == primary_id:
+                raise ProviderError("primary unavailable")
+            return ModelResponse(content="Backup provider response")
+
+    monkeypatch.setattr(agent_module, "adapter_for", lambda config: FakeAdapter(config.id))
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    result = await main.runtime.run(session_id, "Answer with a short greeting", emit)
+    assert result["status"] == "completed"
+    assert result["content"] == "Backup provider response"
+    assert calls == [primary_id, backup_id]
+    assert any(event["type"] == "provider_fallback" and event["provider"]["id"] == backup_id for event in events)
+    run = main.db.query_one("SELECT provider, model FROM runs WHERE id = ?", (result["run_id"],))
+    assert run["provider"] == "Backup success test"
+    main.db.set_settings({"provider_failover": False})
+
+
 def test_model_discovery_reads_openai_compatible_catalog(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     class MockClient:
         def __init__(self, **kwargs):

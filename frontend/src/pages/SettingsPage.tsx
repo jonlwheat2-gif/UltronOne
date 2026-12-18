@@ -64,6 +64,7 @@ export default function SettingsPage({ settings, onSave, notify }: SettingsPageP
     { key: 'self_evolution' as const, icon: Sparkles, title: 'Agent-proposed evolution', text: 'Allow the agent to draft skills. Every proposal still requires your explicit approval before activation.' },
     { key: 'proactive_suggestions' as const, icon: Sparkles, title: 'Proactive suggestions', text: 'Allow local, on-device context signals to suggest next actions. Cloud calls and background screen sharing remain off.' },
     { key: 'voice_replies' as const, icon: Volume2, title: 'Browser voice replies', text: 'Use your browser’s speech synthesizer for responses. Native Windows voice services are managed in Desktop.' },
+    { key: 'provider_failover' as const, icon: ShieldCheck, title: 'Provider failover', text: 'If the active provider fails before any tools run, retry this request with another saved provider. This shares the request with that provider; manually selected chat providers never fail over.' },
   ]
 
   return (

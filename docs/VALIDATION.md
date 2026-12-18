@@ -5,7 +5,7 @@ This note describes evidence, not aspirational status.
 ## Passed on the Linux build host
 
 - `npm run build`: TypeScript checking and Vite production build passed for both `index.html` and `hud.html`.
-- `npm test`: **19 tests passed**. Coverage includes preference-inflection recall, strict demo/export JSON serialization, pending evolution approval, provider-error redaction, mocked OpenAI-compatible/Anthropic/Gemini transports, BYOK encryption and export exclusion, custom `/models` discovery with sorted/deduplicated model IDs, desktop feature gates, system telemetry, reminder persistence/cancellation, one-shot due delivery, mocked Open-Meteo mapping, API-token enforcement, and CORS preflight.
+- `npm test`: **20 tests passed**. Coverage includes preference-inflection recall, strict demo/export JSON serialization, pending evolution approval, provider-error redaction, mocked OpenAI-compatible/Anthropic/Gemini transports, BYOK encryption and export exclusion, custom `/models` discovery with sorted/deduplicated model IDs, opt-in provider failover before tool execution, desktop feature gates, system telemetry, reminder persistence/cancellation, one-shot due delivery, mocked Open-Meteo mapping, API-token enforcement, and CORS preflight.
 - Python compilation passed for backend modules, tests, runtime entry, and build scripts.
 - Original PNG/ICO/SVG icons were generated locally and their file formats inspected.
 

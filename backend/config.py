@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "self_evolution": True,
     "proactive_suggestions": False,
     "voice_replies": False,
+    "provider_failover": False,
 }
 
 # Capabilities that generated skills may compose. Deliberately no shell, arbitrary
