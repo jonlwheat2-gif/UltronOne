@@ -54,7 +54,7 @@ const emptySettings: Settings = {
 }
 
 const emptyStats: Stats = {
-  memory: { memories: 0, connections: 0, latest: null },
+  memory: { memories: 0, connections: 0, latest: null, trusted: 0, pending: 0, quarantined: 0, unknown: 0, recall_policy: 'trusted_only' },
   proposals: { pending: 0, active: 0, rejected: 0, archived: 0 },
   capabilities: 0, sessions: 0, runs: {}, active_provider: 'demo',
 }
@@ -291,10 +291,15 @@ export default function App() {
       case 'proposal_reviewed':
       case 'memory_created':
       case 'memory_deleted':
+      case 'memory_reviewed':
+      case 'knowledge_changed':
+      case 'knowledge_reviewed':
       case 'desktop_changed':
       case 'reminders_changed':
         onDataChange()
-        if (event.type === 'memory_created' && event.run_id) notify('Memory saved locally.')
+        if (event.type === 'memory_created' && event.run_id) {
+          notify(event.memory?.recallable === false ? 'Memory saved for review; it is not available for model recall yet.' : 'Memory saved locally.')
+        }
         break
       case 'reminder_due': {
         const reminder = event.reminder

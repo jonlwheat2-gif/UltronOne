@@ -56,7 +56,7 @@ Every current catalog ID is assigned below. “Current” status is intentionall
 |---|---|---|
 | **W0 — Release foundation** | `floating-orb`, `global-shortcut`, `autostart`, `auto-update` (native portions) | Reproducible clean install; diagnostic Windows CI; signed/install/test/uninstall plan; no native claim without artifacts and real-machine smoke tests |
 | **W1 — Browser voice** | `browser-voice` | Editable dictation, click/hold modes, language/voice/rate/pitch settings, interruption, unavailable-browser fallbacks, privacy disclosure, real browser/microphone validation |
-| **W2 — Memory and data trust** | `cerebro-memory`, `workspace-recall`, `data-export` | Provenance/quarantine, edit/dedupe, hybrid retrieval evals, sensitive-file policy, encrypted-memory option, versioned backup/recovery |
+| **W2 — Memory and data trust** | `cerebro-memory`, `memory-trust`, `workspace-recall`, `data-export` | Provenance/quarantine, exact review, edit/dedupe, hybrid retrieval evals, sensitive-file policy, encrypted-memory option, versioned backup/recovery |
 | **W3 — Read-only workstation and scheduling** | `system-monitor`, `network-auditor`, `proactive-monitor`, `quick-timer`, `reminder` | Explicit local metrics/listener inventory, user-created watches, persistent edit/snooze/repeat, atomic due claiming, DST/restart tests, validated native notifications |
 | **W4 — Provider/model independence** | `byok`, `provider-adapters`, `openai-compatible`, `ollama`, `model-failover` | Capability metadata, diagnostics, arbitrary model IDs, local model lifecycle, OS credential stores, usage visibility, ordered opt-in routing with server-enforced local-only policy |
 | **W5 — Agent, approvals, skills, and development** | `agent-loop`, `sessions`, `local-demo`, `self-evolution`, `macro-protocol`, `dev-agent`, `code-helper`, `git-sentinel`, `drone-swarm`, `undo` | Restart-safe runs, inspectable plans, exact-action approvals, versioned declarative skills/macros, read-only developer agent first, bounded subagents, persistent undo, deterministic evals |
@@ -120,7 +120,7 @@ All 54 action files are accounted for. “Clean-room” means use the capability
 
 ## OpenUltron: additional capability coverage
 
-These capabilities are not all represented by distinct rows in the current 85-entry implementation catalog. They are target scope and must be added to the implementation catalog only with their actual slice.
+These capabilities are not all represented by distinct rows in the current 86-entry implementation catalog. They are target scope and must be added to the implementation catalog only with their actual slice.
 
 | Area | Capabilities included in the target | Wave |
 |---|---|---|
@@ -151,4 +151,4 @@ These capabilities are not all represented by distinct rows in the current 85-en
 
 A row can move to **ready** only when its narrow claimed behavior is implemented in this repository and supported by repeatable tests. For native/external capabilities, also record the exact OS/hardware/account/mock boundary. A mock test proves protocol/logic behavior, not real Windows, microphone, camera, OAuth, provider, or device interoperability. Partial implementations remain partial, with missing behavior named in the catalog and validation document.
 
-The full target is therefore tracked without pretending it is already delivered. The next implementation slice after W1 is **W2 memory provenance/quarantine**, followed by **W3 read-only inventory and reminder delivery**, while W0 Windows installer diagnostics remains a parallel release blocker.
+The full target is therefore tracked without pretending it is already delivered. The current checkpoint includes **W1 browser voice** and the first **W2 memory provenance/quarantine** slice: schema-v3 trust states, fail-closed legacy migration, exact-content/document review, inline UI, and trusted-only agent/tool/demo recall. W2 remains incomplete for editing/deduplication, hybrid retrieval and evals, sensitive-file policy, encrypted storage, and recovery testing. The next planned vertical slice is **W3 read-only inventory and persistent reminder/native-notification delivery**, while W0 Windows installer diagnosis remains a parallel release blocker.

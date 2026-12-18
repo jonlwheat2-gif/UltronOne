@@ -95,7 +95,7 @@ class ToolRegistry:
     def _register_builtins(self) -> None:
         self._add(
             "memory_search",
-            "Search the user's local persistent memory. Use for recall, preferences, and prior facts.",
+            "Search only explicitly trusted local memories. Pending and quarantined rows are excluded until user review.",
             object_schema(
                 {
                     "query": {"type": "string", "description": "What to recall"},
@@ -107,7 +107,7 @@ class ToolRegistry:
         )
         self._add(
             "memory_save",
-            "Save a durable fact or preference to local memory. Only use after explicit user intent or when auto-memory is enabled.",
+            "Save a proposed fact to local memory for user review. It is not model-recallable until trusted. Only use after explicit user intent or when auto-memory is enabled.",
             object_schema(
                 {
                     "content": {"type": "string", "description": "Concise fact to remember"},
@@ -305,15 +305,20 @@ class ToolRegistry:
                     raise ToolError(f"Argument '{key}' contains a tool that is not allowed.")
 
     async def _memory_search(self, args: dict[str, Any], context: ToolContext) -> Any:
-        results = self.memory.search(str(args["query"]), int(args.get("limit", 5)))
-        return {"results": results, "count": len(results)}
+        results = self.memory.recall(str(args["query"]), int(args.get("limit", 5)))
+        return {"results": results, "count": len(results), "recall_policy": "trusted_only"}
 
     async def _memory_save(self, args: dict[str, Any], context: ToolContext) -> Any:
         settings = self.db.get_settings()
         if not settings.get("auto_memory") and not context.allow_memory_write:
             raise PermissionError("Memory writing is off. Ask the user before saving a memory.")
-        item = self.memory.add(str(args["content"]), args.get("tags") or [], source="agent")
-        return {"saved": True, "memory": item}
+        item = self.memory.add(str(args["content"]), args.get("tags") or [], source="agent", trust="auto")
+        return {
+            "saved": True,
+            "review_required": True,
+            "memory": item,
+            "message": "Saved for user review; this memory is not available for model recall until trusted.",
+        }
 
     async def _web_search(self, args: dict[str, Any], context: ToolContext) -> Any:
         query = str(args["query"]).strip()

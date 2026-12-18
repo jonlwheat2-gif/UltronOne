@@ -127,7 +127,7 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
   }
 
   const toggles = [
-    { key: 'auto_memory' as const, icon: Brain, title: 'Automatic memory', text: 'Allow the agent to save durable facts without a separate remember command. You can still inspect and delete every memory.' },
+    { key: 'auto_memory' as const, icon: Brain, title: 'Automatic memory', text: 'Allow the agent to propose durable facts without a separate remember command. Agent-derived rows stay pending until you review and trust them; you can inspect, quarantine, or delete every memory.' },
     { key: 'memory_retrieval' as const, icon: Brain, title: 'Memory retrieval', text: 'Inject relevant local memories into model context. Disabling this prevents memory content from being sent to providers.' },
     { key: 'self_evolution' as const, icon: Sparkles, title: 'Agent-proposed evolution', text: 'Allow the agent to draft skills. Every proposal still requires your explicit approval before activation.' },
     { key: 'proactive_suggestions' as const, icon: Sparkles, title: 'Proactive suggestions', text: 'Allow local, on-device context signals to suggest next actions. Cloud calls and background screen sharing remain off.' },

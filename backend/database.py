@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS memories (
     content TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
     source TEXT NOT NULL DEFAULT 'user',
+    trust TEXT NOT NULL DEFAULT 'auto',
+    trust_reason TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_used_at TEXT
@@ -185,11 +188,11 @@ class Database:
                     "Upgrade ULTRON ONE before opening this data directory."
                 )
             conn.executescript(SCHEMA)
+            memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
             if version < 2:
                 # Version 1 databases predate explicit network permission and
                 # memory last-used timestamps. ALTER only when the column is
                 # absent so new and legacy databases converge on schema 2.
-                memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
                 if "last_used_at" not in memory_columns:
                     conn.execute("ALTER TABLE memories ADD COLUMN last_used_at TEXT")
                 conn.execute("UPDATE memories SET last_used_at = created_at WHERE last_used_at IS NULL")
@@ -198,15 +201,38 @@ class Database:
                     conn.execute(
                         "ALTER TABLE providers ADD COLUMN allow_private_network INTEGER NOT NULL DEFAULT 0"
                     )
-                conn.execute(
-                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
-                    (utc_now(),),
-                )
+            if version < 3:
+                # Provenance is fail-closed: rows written before trust existed
+                # stay inspectable but cannot enter a model prompt until the
+                # user reviews them. Never infer trust from a source label.
+                had_trust = "trust" in memory_columns
+                if not had_trust:
+                    conn.execute("ALTER TABLE memories ADD COLUMN trust TEXT NOT NULL DEFAULT 'auto'")
+                if "trust_reason" not in memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN trust_reason TEXT NOT NULL DEFAULT ''")
+                if "reviewed_at" not in memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN reviewed_at TEXT")
+                if not had_trust:
+                    conn.execute(
+                        "UPDATE memories SET trust = 'auto', trust_reason = 'legacy_unreviewed', reviewed_at = NULL"
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE memories SET trust = 'auto', trust_reason = 'legacy_unreviewed', reviewed_at = NULL "
+                        "WHERE trust IS NULL OR trust NOT IN ('trusted', 'auto', 'untrusted')"
+                    )
+                    conn.execute(
+                        "UPDATE memories SET trust_reason = 'legacy_unreviewed' "
+                        "WHERE trust_reason = '' AND reviewed_at IS NULL"
+                    )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_trust ON memories(trust)")
+            if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            conn.execute(
-                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-                (SCHEMA_VERSION, utc_now()),
-            )
+            for migration in range(1, SCHEMA_VERSION + 1):
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (migration, utc_now()),
+                )
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",

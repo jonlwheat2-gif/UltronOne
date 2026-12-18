@@ -7,6 +7,7 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 ## Current experience
 
 - Persistent conversations, local memory/search/graph inspection, user-selected TXT/Markdown/CSV/RST/JSON/PDF/DOCX/PPTX document indexing, activity events, and cancellable agent runs.
+- Schema-v3 memory provenance with trusted, pending, and quarantined states; exact-content/document review; trusted-only agent/tool/demo recall; and fail-closed migration for legacy rows. Local inspection remains available, while imported and agent-derived rows require review before provider context.
 - Deterministic local demo mode that requires no provider key or network model.
 - BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API. Custom compatible endpoints can list available models from `/models`, while manual model IDs remain supported for providers with nonstandard catalogs. Optional provider failover retries before any tools run and never applies to a manually selected chat provider.
 - Supervised, declarative skill proposals; generated Python is not hot-loaded.
@@ -15,7 +16,7 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 - Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
 - Optional browser dictation with editable transcripts, click/hold-to-talk modes, language selection, and clear vendor-processing disclosure; optional browser speech replies with voice/rate/pitch selection and interruption. Real microphone and speech-output validation is still pending.
 - Loopback host/origin guards, HTTP/WebSocket authentication when configured, per-provider private/LAN opt-in, DNS-pinned provider/discovery/search/weather transports, opt-in retention, confirmation-gated data clears, and file-backed credential-key rotation.
-- An explicit 85-capability implementation catalog: **11 ready / 17 partial / 57 planned**. The broader reference-feature target is tracked separately in `docs/FULL-FEATURE-INTEGRATION.md`.
+- An explicit 86-capability implementation catalog: **11 ready / 18 partial / 57 planned**. The broader reference-feature target is tracked separately in `docs/FULL-FEATURE-INTEGRATION.md`.
 
 High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
 
@@ -67,7 +68,7 @@ Runtime data defaults to `data/` in development. Packaged launches receive per-u
 
 Public provider endpoints require HTTPS. Loopback model servers are allowed; private/LAN endpoints require a separate per-provider opt-in. Metadata, reserved, multicast, and transition-tunneled destinations are blocked. Provider completion/discovery, web search, and weather disable redirects and environment proxies and pin connections to validated DNS answers. Future network adapters must apply the same policy explicitly.
 
-Retention is off by default. Settings provides opt-in conversation/memory retention and typed-confirmation clears for bounded app data. Clear/reset cancels active runs only after confirmation and does not delete dedicated workspace files. Clearing providers rotates a file-backed local key after credential removal; an externally managed `ULTRON_MASTER_KEY` is never changed. Imports do not enable retention or restore providers, credentials, active skills, or tool traces.
+Retention is off by default. Settings provides opt-in conversation/memory retention and typed-confirmation clears for bounded app data. Clear/reset cancels active runs only after confirmation and does not delete dedicated workspace files. Clearing providers rotates a file-backed local key after credential removal; an externally managed `ULTRON_MASTER_KEY` is never changed. Imports do not enable retention or restore providers, credentials, active skills, tool traces, or memory trust. Imported memories and document chunks remain pending until you review the exact content.
 
 Do not upload `data/`, `.env`, `.master.key`, virtual environments, or runtime databases to a shared backup. The Drive archive script excludes them.
 

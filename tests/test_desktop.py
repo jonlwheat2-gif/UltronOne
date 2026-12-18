@@ -36,6 +36,10 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert browser_voice["status"] == "partial"
     assert browser_voice["available"] is True
     assert browser_voice["controllable"] is False
+    memory_trust = next(item for item in status["features"] if item["id"] == "memory-trust")
+    assert memory_trust["status"] == "partial"
+    assert memory_trust["available"] is True
+    assert memory_trust["controllable"] is False
 
 
 def test_feature_gates_and_system_telemetry(client: TestClient, native_shell: None) -> None:

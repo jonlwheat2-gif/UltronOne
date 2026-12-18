@@ -97,6 +97,26 @@ class MemoryPayload(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=8)
 
 
+class MemoryReviewPayload(BaseModel):
+    trust: str = Field(min_length=1, max_length=20)
+    expected_content: str = Field(min_length=1, max_length=20_000)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+    @field_validator("trust")
+    @classmethod
+    def valid_trust(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"trusted", "untrusted"}:
+            raise ValueError("Review trust must be trusted or untrusted.")
+        return value
+
+
+class DocumentReviewPayload(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    chunks: int = Field(ge=1, le=100)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
 class KnowledgeDocumentPayload(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     text: str | None = Field(default=None, max_length=150_000)
@@ -623,12 +643,24 @@ async def list_memories(query: str = "", limit: int = Query(default=100, ge=1, l
 @router.post("/memories", status_code=201)
 async def create_memory(payload: MemoryPayload) -> dict[str, Any]:
     try:
-        item = memory.add(payload.content, payload.tags, source="user")
+        item = memory.add(payload.content, payload.tags, source="user", trust="trusted")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     event = db.add_event("memory_created", "Memory saved locally", item["content"])
     await manager.broadcast({"type": "memory_created", "memory": item})
     await manager.broadcast({"type": "activity", "event": event})
+    return {"memory": item}
+
+
+@router.post("/memories/{memory_id}/review")
+async def review_memory(memory_id: str, payload: MemoryReviewPayload) -> dict[str, Any]:
+    try:
+        item = memory.review(memory_id, payload.trust, payload.expected_content, payload.confirmation)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    await manager.broadcast({"type": "memory_reviewed", "memory": item})
     return {"memory": item}
 
 
@@ -643,14 +675,24 @@ async def delete_memory(memory_id: str) -> dict[str, Any]:
 @router.get("/knowledge/documents")
 async def list_knowledge_documents() -> dict[str, Any]:
     rows = db.query(
-        "SELECT source, COUNT(*) AS chunks, MIN(created_at) AS created_at "
+        "SELECT source, COUNT(*) AS chunks, MIN(created_at) AS created_at, "
+        "SUM(CASE WHEN trust = 'trusted' THEN 1 ELSE 0 END) AS trusted_chunks, "
+        "SUM(CASE WHEN trust = 'untrusted' THEN 1 ELSE 0 END) AS quarantined_chunks "
         "FROM memories WHERE source LIKE 'doc:%' GROUP BY source ORDER BY created_at DESC"
     )
     documents = []
     for row in rows:
         parts = str(row["source"]).split(":", 2)
         if len(parts) == 3:
-            documents.append({"id": parts[1], "filename": parts[2], "chunks": row["chunks"], "created_at": row["created_at"]})
+            documents.append({
+                "id": parts[1],
+                "filename": parts[2],
+                "chunks": row["chunks"],
+                "trusted_chunks": int(row["trusted_chunks"] or 0),
+                "quarantined_chunks": int(row["quarantined_chunks"] or 0),
+                "review_required": int(row["trusted_chunks"] or 0) != int(row["chunks"]),
+                "created_at": row["created_at"],
+            })
     return {"documents": documents}
 
 
@@ -778,6 +820,7 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
                 f"Document: {safe_name} (chunk {index + 1}/{len(chunks)})\n{chunk}",
                 tags=["document", f"docid-{document_id}"],
                 source=source,
+                trust="auto",
             ))
     except Exception:
         # Roll back a partial ingest if the memory index fails mid-document.
@@ -788,6 +831,20 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
     await manager.broadcast({"type": "knowledge_changed", "document_id": document_id})
     await manager.broadcast({"type": "activity", "event": event})
     return {"document": {"id": document_id, "filename": safe_name, "chunks": len(saved), "created_at": saved[0]["created_at"]}}
+
+
+@router.post("/knowledge/documents/{document_id}/review")
+async def review_knowledge_document(document_id: str, payload: DocumentReviewPayload) -> dict[str, Any]:
+    if len(document_id) != 12 or any(char not in "0123456789abcdef" for char in document_id.lower()):
+        raise HTTPException(status_code=400, detail="Invalid document ID.")
+    try:
+        reviewed = memory.review_document(document_id, payload.filename, payload.chunks, payload.confirmation)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not reviewed:
+        raise HTTPException(status_code=404, detail="Indexed document not found or its filename changed.")
+    await manager.broadcast({"type": "knowledge_reviewed", "document_id": document_id, "chunks": reviewed})
+    return {"reviewed": True, "chunks": reviewed, "recall_policy": "trusted_only"}
 
 
 @router.delete("/knowledge/documents/{document_id}")
@@ -1078,7 +1135,7 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
-        "schema_version": 2,
+        "schema_version": 3,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
@@ -1103,7 +1160,7 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
     if encoded_size > 8_000_000:
         raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
-    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2}:
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3}:
         raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
 
     sessions_in = payload.get("sessions", [])
@@ -1201,7 +1258,9 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         for session_id, role, content in clean_messages:
             runtime._store_message(session_id, role, content, metadata={"imported": True})
         for content, tags in clean_memories:
-            item = memory.add(content, tags, source="import")
+            # Imports are data, not proof of user review. Preserve their text
+            # for inspection but require explicit trust before model recall.
+            item = memory.add(content, tags, source="import", trust="auto")
             created_memories.append(item["id"])
         imported_skills = 0
         for item in clean_proposals:
