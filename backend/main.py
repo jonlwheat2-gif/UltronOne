@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import uuid
+import zipfile
 from contextlib import asynccontextmanager, suppress
 
 import httpx
@@ -21,7 +22,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from docx import Document as WordDocument
-from pypdf import PdfReader
+from pptx import Presentation
+from pypdf import PdfReader, apply_configuration
 
 from . import __version__
 from .agent import AgentRuntime
@@ -577,10 +579,10 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
     # are never persisted. Binary formats are parsed locally from one bounded upload.
     filename = payload.filename.replace("\\", "/").split("/")[-1].strip()
     text_suffixes = {".txt", ".md", ".markdown", ".rst", ".csv", ".json"}
-    binary_suffixes = {".pdf", ".docx"}
+    binary_suffixes = {".pdf", ".docx", ".pptx"}
     suffix = Path(filename).suffix.lower()
     if suffix not in text_suffixes | binary_suffixes:
-        raise HTTPException(status_code=415, detail="Choose TXT, Markdown, CSV, RST, JSON, PDF, or DOCX.")
+        raise HTTPException(status_code=415, detail="Choose TXT, Markdown, CSV, RST, JSON, PDF, DOCX, or PPTX.")
     if not filename or any(ord(char) < 32 for char in filename):
         raise HTTPException(status_code=400, detail="The selected filename is invalid.")
     if suffix in text_suffixes:
@@ -598,17 +600,63 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
             raise HTTPException(status_code=413, detail="Binary documents are limited to 5 MB.")
         try:
             if suffix == ".pdf":
-                reader = PdfReader(io.BytesIO(raw), strict=False)
-                if reader.is_encrypted:
-                    raise HTTPException(status_code=415, detail="Password-protected PDFs are not indexed.")
-                if len(reader.pages) > 200:
-                    raise HTTPException(status_code=413, detail="PDFs are limited to 200 pages.")
-                text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+                with apply_configuration(
+                    maximum_declared_stream_length=20_000_000,
+                    array_based_stream_maximum_output_length=20_000_000,
+                    jbig2_maximum_output_length=20_000_000,
+                    lzw_maximum_output_length=20_000_000,
+                    run_length_maximum_output_length=20_000_000,
+                    zlib_maximum_output_length=20_000_000,
+                    brotli_maximum_output_length=20_000_000,
+                    image_maximum_buffer_size=20_000_000,
+                    stream_decoding_work_maximum_length=40_000_000,
+                ):
+                    reader = PdfReader(
+                        io.BytesIO(raw), strict=False, xref_stream_maximum_entries=100_000
+                    )
+                    if reader.is_encrypted:
+                        raise HTTPException(status_code=415, detail="Password-protected PDFs are not indexed.")
+                    if len(reader.pages) > 200:
+                        raise HTTPException(status_code=413, detail="PDFs are limited to 200 pages.")
+                    text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
             else:
-                document = WordDocument(io.BytesIO(raw))
-                segments = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
-                for table in document.tables:
-                    segments.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    infos = archive.infolist()
+                    inflated_size = sum(info.file_size for info in infos)
+                    suspicious_entries = any(
+                        info.file_size > 10_000_000
+                        or (
+                            info.file_size > 100_000
+                            and info.file_size / max(1, info.compress_size) > 250
+                        )
+                        for info in infos
+                    )
+                    if len(infos) > 2000 or inflated_size > 30_000_000 or suspicious_entries:
+                        raise HTTPException(status_code=413, detail="This Office document has unsafe or excessive compressed content.")
+                    names = set(archive.namelist())
+                    main_part = "word/document.xml" if suffix == ".docx" else "ppt/presentation.xml"
+                    if "[Content_Types].xml" not in names or main_part not in names:
+                        raise HTTPException(status_code=400, detail=f"The selected file is not a valid {suffix[1:].upper()} document.")
+                segments: list[str] = []
+                if suffix == ".docx":
+                    document = WordDocument(io.BytesIO(raw))
+                    segments.extend(paragraph.text for paragraph in document.paragraphs if paragraph.text.strip())
+                    for table in document.tables:
+                        segments.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+                else:
+                    presentation = Presentation(io.BytesIO(raw))
+                    if len(presentation.slides) > 200:
+                        raise HTTPException(status_code=413, detail="Presentations are limited to 200 slides.")
+                    for slide_index, slide in enumerate(presentation.slides, start=1):
+                        slide_text = [shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
+                        for shape in slide.shapes:
+                            if getattr(shape, "has_table", False):
+                                slide_text.extend(
+                                    " | ".join(cell.text for cell in row.cells)
+                                    for row in shape.table.rows
+                                )
+                        if slide_text:
+                            segments.append(f"Slide {slide_index}: " + "\n".join(slide_text))
                 text = "\n".join(segments)
         except HTTPException:
             raise

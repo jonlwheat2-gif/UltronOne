@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import base64
 import io
+import zipfile
 
 from docx import Document
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pptx import Presentation
+from pptx.util import Inches
 
 
 def test_text_document_ingest_search_and_delete(client: TestClient) -> None:
@@ -82,6 +85,36 @@ def test_pdf_text_is_extracted_locally_for_search(client: TestClient) -> None:
     matches = client.get("/api/memories", params={"query": "nebula sentinel"}).json()["memories"]
     assert any(item["source"].startswith(f"doc:{document_id}:") for item in matches)
     assert client.delete(f"/api/knowledge/documents/{document_id}").status_code == 200
+
+
+def test_pptx_slide_text_is_extracted_locally(client: TestClient) -> None:
+    buffer = io.BytesIO()
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    textbox = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(5), Inches(1))
+    textbox.text_frame.text = "aurora prism slide indexed locally"
+    presentation.save(buffer)
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "briefing.pptx",
+        "content_base64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+    })
+    assert response.status_code == 201, response.text
+    document_id = response.json()["document"]["id"]
+    matches = client.get("/api/memories", params={"query": "aurora prism"}).json()["memories"]
+    assert any(item["source"].startswith(f"doc:{document_id}:") for item in matches)
+    assert client.delete(f"/api/knowledge/documents/{document_id}").status_code == 200
+
+
+def test_docx_zip_bomb_is_rejected_before_xml_expansion(client: TestClient) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "content types")
+        archive.writestr("word/document.xml", "x" * 10_100_000)
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "compressed.docx",
+        "content_base64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+    })
+    assert response.status_code == 413
 
 
 def test_binary_ingest_rejects_invalid_base64(client: TestClient) -> None:

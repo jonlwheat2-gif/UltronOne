@@ -6,5 +6,6 @@ beautifulsoup4>=4.12,<5
 pydantic>=2.9,<3
 psutil>=5.9,<8
 tzdata>=2024.1,<2030
-pypdf>=5,<7
+pypdf>=6,<7
 python-docx>=1.1,<2
+python-pptx>=1.0,<2

@@ -91,9 +91,9 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
 
   const ingestFile = async (file?: File) => {
     if (!file) return
-    const binary = /\.(pdf|docx)$/i.test(file.name)
+    const binary = /\.(pdf|docx|pptx)$/i.test(file.name)
     if (file.size > (binary ? 5_000_000 : 150_000)) {
-      notify(binary ? 'PDF/DOCX files are limited to 5 MB.' : 'Text files are limited to 150 KB.', 'error')
+      notify(binary ? 'PDF/DOCX/PPTX files are limited to 5 MB.' : 'Text files are limited to 150 KB.', 'error')
       return
     }
     setIngesting(true)
@@ -158,7 +158,7 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
         <div className="memory-header-actions">
           <label className={`secondary-button ${ingesting ? 'is-disabled' : ''}`}>
             {ingesting ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />} Index text file
-            <input type="file" accept=".txt,.md,.markdown,.rst,.csv,.json,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" disabled={ingesting} onChange={(event) => { const file = event.target.files?.[0]; void ingestFile(file); event.currentTarget.value = '' }} />
+            <input type="file" accept=".txt,.md,.markdown,.rst,.csv,.json,.pdf,.docx,.pptx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation" disabled={ingesting} onChange={(event) => { const file = event.target.files?.[0]; void ingestFile(file); event.currentTarget.value = '' }} />
           </label>
           <button className="primary-button" onClick={() => setShowAdd((value) => !value)}>{showAdd ? <X size={16} /> : <Plus size={16} />}{showAdd ? 'Cancel' : 'Add memory'}</button>
         </div>
@@ -172,7 +172,7 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
 
       <section className="panel knowledge-panel">
         <div className="panel-heading"><div><div className="eyebrow">SELECTED DOCUMENTS</div><h3>Local knowledge index</h3></div><FileText size={18} /></div>
-        <p className="muted-copy">TXT, Markdown, CSV, RST, and JSON text files up to 150 KB plus PDF/DOCX files up to 5 MB are parsed and chunked into local search. The original file is not retained. If memory retrieval is enabled, relevant indexed text may be included in prompts sent to your selected provider.</p>
+        <p className="muted-copy">TXT, Markdown, CSV, RST, and JSON text files up to 150 KB plus PDF/DOCX/PPTX files up to 5 MB are parsed locally and chunked into search. The original file is not retained. If memory retrieval is enabled, relevant indexed text may be included in prompts sent to your selected provider.</p>
         {documents.length ? <div className="knowledge-document-list">{documents.map((document) => <article key={document.id} className="knowledge-document"><div><strong>{document.filename}</strong><small>{document.chunks} chunks · indexed {new Date(document.created_at).toLocaleDateString()}</small></div><button className="icon-button icon-button--small" onClick={() => void removeDocument(document)} aria-label={`Remove ${document.filename}`}><Trash2 size={14} /></button></article>)}</div> : <p className="knowledge-empty">No documents indexed. Choose a text file to add it to local recall.</p>}
       </section>
 
