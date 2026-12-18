@@ -48,6 +48,7 @@ const emptySettings: Settings = {
   persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
   auto_memory: false, memory_retrieval: true, self_evolution: true,
   proactive_suggestions: false, voice_replies: false, provider_failover: false,
+  session_retention_days: 0, memory_retention_days: 0,
 }
 
 const emptyStats: Stats = {
@@ -317,13 +318,17 @@ export default function App() {
       case 'settings_changed':
         if (event.settings) setSettings(event.settings)
         break
+      case 'data_cleared':
+      case 'data_retention':
+        void onImported()
+        break
       case 'error':
         notify(event.error || 'Runtime error.', 'error')
         break
       default:
         break
     }
-  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, loadMessages, onDataChange])
+  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, loadMessages, onDataChange, onImported])
   handlerRef.current = handleEvent
 
   useEffect(() => {

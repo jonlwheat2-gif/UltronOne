@@ -14,6 +14,8 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+SCHEMA_VERSION = 2
+
 SCHEMA = """
 PRAGMA foreign_keys = ON;
 
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS providers (
     base_url TEXT NOT NULL,
     model TEXT NOT NULL,
     encrypted_key TEXT,
+    allow_private_network INTEGER NOT NULL DEFAULT 0,
     key_hint TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -67,7 +70,8 @@ CREATE TABLE IF NOT EXISTS memories (
     tags TEXT NOT NULL DEFAULT '[]',
     source TEXT NOT NULL DEFAULT 'user',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -116,6 +120,11 @@ CREATE TABLE IF NOT EXISTS reminders (
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -138,7 +147,16 @@ class Database:
     def __init__(self, path: Path = DB_PATH) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.initialize()
+        try:
+            self.initialize()
+        except sqlite3.DatabaseError as exc:
+            # Never delete or overwrite a damaged database during startup. The
+            # original remains available for forensic recovery or manual restore.
+            raise RuntimeError(
+                f"The local database at {self.path} is damaged or unreadable. "
+                "The original file was preserved. Restore a known-good backup or "
+                "move the damaged file aside before starting a fresh runtime."
+            ) from exc
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -160,7 +178,35 @@ class Database:
 
     def initialize(self) -> None:
         with self.transaction() as conn:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Database schema {version} is newer than this runtime supports ({SCHEMA_VERSION}). "
+                    "Upgrade ULTRON ONE before opening this data directory."
+                )
             conn.executescript(SCHEMA)
+            if version < 2:
+                # Version 1 databases predate explicit network permission and
+                # memory last-used timestamps. ALTER only when the column is
+                # absent so new and legacy databases converge on schema 2.
+                memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
+                if "last_used_at" not in memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN last_used_at TEXT")
+                conn.execute("UPDATE memories SET last_used_at = created_at WHERE last_used_at IS NULL")
+                provider_columns = {row["name"] for row in conn.execute("PRAGMA table_info(providers)")}
+                if "allow_private_network" not in provider_columns:
+                    conn.execute(
+                        "ALTER TABLE providers ADD COLUMN allow_private_network INTEGER NOT NULL DEFAULT 0"
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+                    (utc_now(),),
+                )
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (SCHEMA_VERSION, utc_now()),
+            )
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",

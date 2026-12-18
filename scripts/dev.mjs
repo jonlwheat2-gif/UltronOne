@@ -41,10 +41,15 @@ function shutdown(code = 0) {
   setTimeout(() => process.exit(code), 150).unref()
 }
 
+const defaultCorsOrigins = 'http://tauri.localhost,https://tauri.localhost,http://localhost:5173,http://127.0.0.1:5173'
+const corsOrigins = [...new Set(`${defaultCorsOrigins},${process.env.ULTRON_CORS_ORIGINS || ''}`
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean))].join(',')
 const runtimeEnv = {
   ULTRON_HOST: '127.0.0.1',
   ULTRON_PORT: '8765',
-  ULTRON_CORS_ORIGINS: 'http://tauri.localhost,https://tauri.localhost,http://localhost:5173,http://127.0.0.1:5173',
+  ULTRON_CORS_ORIGINS: corsOrigins,
   PYTHONUNBUFFERED: '1',
 }
 

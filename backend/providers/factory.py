@@ -21,6 +21,7 @@ def config_from_row(row: sqlite3.Row, vault: CredentialVault) -> ProviderConfig:
         base_url=row["base_url"],
         model=row["model"],
         api_key=vault.decrypt(encrypted) if encrypted else "",
+        allow_private_network=bool(row["allow_private_network"]),
     )
 
 
@@ -47,6 +48,7 @@ def public_provider(row: sqlite3.Row, active_id: str) -> dict[str, Any]:
         "model": row["model"],
         "key_hint": row["key_hint"],
         "has_key": bool(row["encrypted_key"]),
+        "allow_private_network": bool(row["allow_private_network"]),
         "enabled": bool(row["enabled"]),
         "active": row["id"] == active_id,
         "created_at": row["created_at"],
@@ -63,6 +65,7 @@ def demo_provider(active: bool) -> dict[str, Any]:
         "model": "Deterministic · no network",
         "key_hint": "",
         "has_key": False,
+        "allow_private_network": False,
         "enabled": True,
         "active": active,
         "created_at": "",

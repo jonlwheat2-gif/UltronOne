@@ -806,6 +806,12 @@ input[type="checkbox"] { accent-color: var(--accent); }
   .gauge-ring > div { width: 62px; height: 62px; }
   .toast { right: 16px; bottom: 16px; left: 16px; }
 }
+.retention-fields { margin-top: 18px; }
+.checkbox-field > span { flex: 1; }
+.checkbox-field em { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; font-style: normal; line-height: 1.45; }
+.danger-button { border-color: rgba(255, 92, 112, 0.35); color: #ff8b9b; }
+.danger-button:hover:not(:disabled) { border-color: rgba(255, 92, 112, 0.65); background: rgba(255, 92, 112, 0.08); color: #ffabb6; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }

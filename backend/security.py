@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import tempfile
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -47,6 +48,34 @@ class CredentialVault:
         except OSError:
             pass
         return key
+
+    def rotate_local_key(self) -> bool:
+        """Atomically replace a file-backed key after its credentials are cleared.
+
+        Returns False for an externally managed ULTRON_MASTER_KEY, which this
+        process must never attempt to modify. Existing ciphertext is intentionally
+        not re-encrypted: callers use this only after deleting saved credentials.
+        """
+        if os.getenv("ULTRON_MASTER_KEY", "").strip():
+            return False
+        key = Fernet.generate_key()
+        descriptor, temporary_name = tempfile.mkstemp(prefix=".master-rotate-", dir=self.data_dir)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(key)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                temporary.chmod(0o600)
+            except OSError:
+                pass
+            os.replace(temporary, self.data_dir / ".master.key")
+            self._fernet = Fernet(key)
+            return True
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
     def encrypt(self, plaintext: str) -> str:
         return self._fernet.encrypt(plaintext.encode("utf-8")).decode("ascii")

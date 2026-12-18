@@ -3,9 +3,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
+
+from ..network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url, validate_url_syntax
 
 
 class ProviderError(RuntimeError):
@@ -20,13 +21,13 @@ class ProviderConfig:
     base_url: str
     model: str
     api_key: str = ""
+    allow_private_network: bool = False
 
     def validate(self) -> None:
-        parsed = urlparse(self.base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ProviderError("Provider base URL must be a valid http(s) URL.")
-        if parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ProviderError("Provider base URL cannot contain credentials, a query, or a fragment.")
+        try:
+            validate_url_syntax(self.base_url, allow_private=self.allow_private_network)
+        except NetworkPolicyError as exc:
+            raise ProviderError(str(exc)) from exc
         if not self.model.strip():
             raise ProviderError("A model name is required.")
 
@@ -84,12 +85,23 @@ class ProviderAdapter(ABC):
         timeout: float = 90,
     ) -> ModelResponse:
         url, payload = self.build_request(messages, tools)
+        request_transport = self.transport
+        if request_transport is None:
+            try:
+                target = await validate_outbound_url(
+                    self.config.base_url,
+                    allow_private=self.config.allow_private_network,
+                )
+                request_transport = PinnedHTTPTransport(target)
+            except NetworkPolicyError as exc:
+                raise ProviderError(str(exc)) from exc
         try:
             async with httpx.AsyncClient(
                 timeout=timeout,
                 headers=self.headers,
-                transport=self.transport,
+                transport=request_transport,
                 follow_redirects=False,
+                trust_env=False,
             ) as client:
                 response = await client.post(url, json=payload)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:

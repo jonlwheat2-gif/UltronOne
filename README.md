@@ -13,6 +13,7 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 - Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
 - Responsive main UI plus a separate floating-HUD entry point; selected text, PDF/DOCX, and PowerPoint files can be indexed into local memory search, and versioned JSON exports can be merged back without importing credentials or replayable tool traces.
 - Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
+- Loopback host/origin guards, HTTP/WebSocket authentication when configured, per-provider private/LAN opt-in, DNS-pinned provider/discovery/search/weather transports, opt-in retention, confirmation-gated data clears, and file-backed credential-key rotation.
 - An explicit 84-capability parity catalog: **11 ready / 16 partial / 57 planned** at this backup.
 
 High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
@@ -26,12 +27,17 @@ npm ci
 npm ci --prefix frontend
 python -m venv .venv
 # Activate .venv using your shell's normal convention, then:
+python -m pip install --upgrade "pip>=26.1.2,<27" "setuptools>=84.1,<85"
 python -m pip install -r requirements-dev.txt
+npm run lint
 npm test
+npm run audit:python
 npm run dev
 ```
 
-`npm run dev` starts FastAPI on `127.0.0.1:8765` and Vite on port 5173. `npm run runtime` starts only FastAPI. `npm run tauri:dev` additionally attempts the native shell; that path has not yet been compile- or hardware-validated.
+`npm run dev` starts the browser-oriented FastAPI runtime on `127.0.0.1:8765` and Vite on port 5173. `npm run runtime` starts only FastAPI. `npm run tauri:dev` uses a wrapper that generates a per-launch token shared by the backend, Vite proxy, and Rust development state; do not bypass it with a direct `tauri dev` invocation. The native path has not yet been compile- or hardware-validated.
+
+Non-loopback hosting is opt-in and fails closed without a token of at least 32 characters and explicit host/origin allowlists (`ULTRON_ALLOWED_HOSTS` and `ULTRON_CORS_ORIGINS`). Non-loopback Vite additionally requires `ULTRON_DEV_HOST`, `ULTRON_VITE_ALLOWED_HOSTS`, `ULTRON_CORS_ORIGINS`, and `ULTRON_API_TOKEN`. API documentation routes are disabled unless `ULTRON_API_DOCS` is explicitly enabled.
 
 ## Windows build
 
@@ -41,8 +47,11 @@ On Windows, from the project root with the virtual environment's Python availabl
 npm ci
 npm ci --prefix frontend
 py -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements-desktop.txt
+.venv/Scripts/python.exe -m pip install --upgrade "pip>=26.1.2,<27" "setuptools>=84.1,<85"
+.venv/Scripts/python.exe -m pip install -r requirements-dev.txt -r desktop-requirements-windows.txt
+npm run lint
 npm test
+npm run audit:python
 npm run build
 npm run tauri:build -- --bundles msi,nsis
 ```
@@ -54,6 +63,10 @@ No installer had been produced at backup time. Installer signing, Microsoft Smar
 ## Data and credentials
 
 Runtime data defaults to `data/` in development. Packaged launches receive per-user data/workspace paths from the Rust supervisor. Provider keys are encrypted with Fernet using `ULTRON_MASTER_KEY` or a local `data/.master.key`; the local-key fallback is not an enterprise secret manager. Packaged API tokens are generated per launch and held in webview memory rather than persisted by the frontend.
+
+Public provider endpoints require HTTPS. Loopback model servers are allowed; private/LAN endpoints require a separate per-provider opt-in. Metadata, reserved, multicast, and transition-tunneled destinations are blocked. Provider completion/discovery, web search, and weather disable redirects and environment proxies and pin connections to validated DNS answers. Future network adapters must apply the same policy explicitly.
+
+Retention is off by default. Settings provides opt-in conversation/memory retention and typed-confirmation clears for bounded app data. Clear/reset cancels active runs only after confirmation and does not delete dedicated workspace files. Clearing providers rotates a file-backed local key after credential removal; an externally managed `ULTRON_MASTER_KEY` is never changed. Imports do not enable retention or restore providers, credentials, active skills, or tool traces.
 
 Do not upload `data/`, `.env`, `.master.key`, virtual environments, or runtime databases to a shared backup. The Drive archive script excludes them.
 

@@ -178,6 +178,12 @@ def test_model_discovery_reads_openai_compatible_catalog(client: TestClient, mon
             return httpx.Response(200, json={"data": [{"id": "zeta"}, {"id": "alpha"}, {"id": "alpha"}]}, request=request)
 
     monkeypatch.setattr(main.httpx, "AsyncClient", MockClient)
+
+    async def allow_mock_discovery(url: str, *, allow_private: bool = False):
+        from backend.network import OutboundTarget
+        return OutboundTarget("models.invalid", 443, ("93.184.216.34",))
+
+    monkeypatch.setattr(main, "validate_outbound_url", allow_mock_discovery)
     response = client.post("/api/providers/models", json={
         "name": "Custom endpoint", "kind": "openai_compatible",
         "base_url": "https://models.invalid/v1", "model": "model-discovery",
