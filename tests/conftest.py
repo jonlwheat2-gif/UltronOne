@@ -24,7 +24,7 @@ from backend.main import app  # noqa: E402
 
 @pytest.fixture(scope="session")
 def client():
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as test_client:
         yield test_client
 
 
@@ -36,5 +36,7 @@ def session_id(client: TestClient) -> str:
 
 
 @pytest.fixture
-def native_headers() -> dict[str, str]:
-    return {"X-Ultron-Native": "1"}
+def native_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    import backend.main as main
+
+    monkeypatch.setattr(main, "NATIVE_SHELL", True)

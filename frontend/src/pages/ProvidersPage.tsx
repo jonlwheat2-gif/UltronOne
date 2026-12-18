@@ -32,6 +32,7 @@ interface ProviderForm {
   base_url: string
   model: string
   api_key: string
+  allow_private_network: boolean
   make_active: boolean
 }
 
@@ -52,6 +53,7 @@ const blankForm: ProviderForm = {
   base_url: 'https://openrouter.ai/api/v1',
   model: '',
   api_key: '',
+  allow_private_network: false,
   make_active: true,
 }
 
@@ -83,6 +85,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
     base_url: form.base_url.trim(),
     model: form.model.trim(),
     api_key: form.api_key || null,
+    allow_private_network: form.allow_private_network,
     make_active: form.make_active,
   })
 
@@ -95,12 +98,12 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
 
   const edit = (provider: Provider) => {
     setEditingId(provider.id)
-    setForm({ name: provider.name, kind: provider.kind as FormKind, base_url: provider.base_url, model: provider.model, api_key: '', make_active: provider.active })
+    setForm({ name: provider.name, kind: provider.kind as FormKind, base_url: provider.base_url, model: provider.model, api_key: '', allow_private_network: provider.allow_private_network, make_active: provider.active })
     setTestResult(null)
   }
 
   const applyPreset = (preset: typeof presets[number]) => {
-    setForm((current) => ({ ...current, name: current.name || preset.label, kind: preset.kind, base_url: preset.base_url, model: preset.model }))
+    setForm((current) => ({ ...current, name: current.name || preset.label, kind: preset.kind, base_url: preset.base_url, model: preset.model, allow_private_network: false }))
     setTestResult(null)
   }
 
@@ -237,6 +240,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
             <label className="field"><span>Base URL <em>No credentials or query strings</em></span><input value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" /></label>
             <label className="field"><span>Model ID <em>Type any ID or discover it from your endpoint</em></span><div className="provider-model-picker"><input list="provider-model-choices" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} placeholder="provider/model-name" spellCheck={false} autoComplete="off" /><datalist id="provider-model-choices">{modelChoices.map((model) => <option key={model} value={model} />)}</datalist><button type="button" className="secondary-button" onClick={() => void discoverModels()} disabled={discovering || testing || !form.base_url || !['openai', 'openai_compatible', 'ollama'].includes(form.kind)} title="Fetch models from the configured /models endpoint">{discovering ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}Discover</button></div></label>
             <label className="field"><span>API key <em>{editingId ? 'Leave blank to keep the saved key' : 'Optional for local servers'}</em></span><div className="password-field"><input type={showKey ? 'text' : 'password'} value={form.api_key} onChange={(event) => setForm({ ...form, api_key: event.target.value })} placeholder={editingId && !form.api_key ? '••••••••  Saved key retained' : 'Paste a key only if this provider requires one'} autoComplete="new-password" spellCheck={false} /><button type="button" className="icon-button icon-button--small" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? 'Hide API key' : 'Show API key'}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
+            <label className="checkbox-field"><input type="checkbox" checked={form.allow_private_network} onChange={(event) => setForm({ ...form, allow_private_network: event.target.checked })} /><span>Allow this provider to use private/LAN addresses <em>Opt in only for a model server you own. Loopback needs no extra permission; public endpoints require HTTPS.</em></span></label>
             <label className="checkbox-field"><input type="checkbox" checked={form.make_active} onChange={(event) => setForm({ ...form, make_active: event.target.checked })} /><span>Make this the active provider after saving</span></label>
           </div>
           {testResult && <div className={`test-result ${testResult.ok ? 'test-result--ok' : 'test-result--error'}`}><div>{testResult.ok ? <Check size={15} /> : <RefreshCw size={15} />}<strong>{testResult.ok ? 'Connection verified' : 'Connection failed'}</strong></div><p>{testResult.ok ? testResult.content || 'Provider responded successfully.' : testResult.error}</p>{testResult.usage && <small>{testResult.usage.total || 0} total tokens reported</small>}</div>}

@@ -22,6 +22,8 @@ Its README presents 51 auto-discovered actions grouped around self-evolution, pr
 
 ### Integration principle
 
+The downloaded inventories are not yet an exhaustive feature-by-feature parity matrix. Deep comparison of implementations, safety behavior, dependencies, and tests remains ongoing; README action counts must not be treated as completed integrations.
+
 Use upstream projects as capability and UX references. Continue the safer design already in this project: declarative skills instead of executing generated Python; allowlisted tools; provider choice visible to the user; no implicit cloud fallback; local-only processing for sensitive screen/audio/biometric data unless explicitly approved; and human confirmation before irreversible actions.
 
 ## 3. Consolidated backlog, ordered by prerequisites
@@ -37,6 +39,18 @@ Use upstream projects as capability and UX references. Continue the safer design
 7. **CI quality gates.** Linux tests/build; Windows package smoke tests; dependency and license inventory; secret scan; static checks; artifact size limits; release notes and reproducible versioning.
 
 **Exit criteria:** a clean machine can install, start, use demo mode, configure a provider, persist data, and uninstall without orphaning secrets; CI produces a Windows artifact and reports its validation limits.
+
+#### Current hardening increment — implemented locally, release validation still open
+
+This branch adds an incremental A5/A6/A7 slice rather than declaring those roadmap items complete:
+
+- Loopback-first Host/Origin guards, optional API documentation, token checks for HTTP and WebSocket, authentication before socket registration, non-loopback bind requirements, and removal of the spoofable browser-native header. Native development now has an explicit token-sharing launcher; packaged launches retain per-launch tokens.
+- Per-provider private/LAN opt-in, public-HTTPS rules, blocked metadata/reserved/tunneled destinations, redirect/environment-proxy refusal, and DNS-pinned provider, discovery, search, and weather transports. Future adapters still need explicit onboarding to this policy.
+- Schema-v2 migration scaffolding, memory last-used timestamps, opt-in session/memory retention, typed-confirmation scoped/full clears, active-writer cancellation after confirmation, dynamic-skill deactivation on full reset, and file-backed key rotation after credential removal. Workspace files and external master keys are not deleted or rotated.
+- Retention/reset/provider-permission UI, bounded dependency-free search-result parsing, focused Ruff checks, Python/npm audits, and Linux/Windows CI gate definitions. The Windows workflow now installs test requirements before invoking pytest.
+- Local evidence: 77 tests, frontend build, Ruff, compileall, and point-in-time Python/npm audits passed on Linux/Python 3.11. Rust compilation, Tauri launch, Python 3.12, real external providers, interactive UI, PyInstaller, Windows CI/installers, and Windows hardware behavior remain unverified. See `docs/VALIDATION.md`.
+
+These changes do not satisfy the clean-machine/native exit criteria and do not change the 84-entry catalog counts without separate capability-level evidence.
 
 ### B. Provider and model independence — core product requirement
 

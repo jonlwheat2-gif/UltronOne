@@ -1,7 +1,7 @@
 -r requirements.txt
 psutil>=5.9,<8
 pyinstaller>=6.10,<7
-Pillow>=10,<13
+Pillow>=13,<14
 
 # Install these only for the corresponding opt-in native modules on Windows:
 # pywinauto>=0.6,<1       # Pilot / UI Automation

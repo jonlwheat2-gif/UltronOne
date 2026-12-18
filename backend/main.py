@@ -4,8 +4,8 @@ import asyncio
 import base64
 import io
 import json
-import os
 import secrets
+import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, suppress
@@ -27,8 +27,16 @@ from pypdf import PdfReader, apply_configuration
 
 from . import __version__
 from .agent import AgentRuntime
-from .config import API_TOKEN, ROOT_DIR
-from .config import NATIVE_SHELL
+from .config import (
+    API_DOCS,
+    API_TOKEN,
+    ALLOWED_HOSTS,
+    CORS_ALLOWLIST,
+    CORS_ORIGIN_KEYS,
+    NATIVE_SHELL,
+    ROOT_DIR,
+)
+from .data_lifecycle import DataLifecycle
 from .database import Database, utc_now
 from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
@@ -36,7 +44,9 @@ from .desktop.system import open_application, processes, snapshot
 from .desktop.weather import forecast
 from .evolution import ProposalStore, validate_proposal
 from .memory import MemoryStore
+from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
+from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
 from .security import CredentialVault
 from .tools import ToolRegistry
 
@@ -52,10 +62,13 @@ proposals.on_deactivate = tools.deactivate
 runtime = AgentRuntime(db, memory, proposals, tools, vault)
 desktop = DesktopService(db)
 reminders = ReminderService(db)
+data_lifecycle = DataLifecycle(db)
 
 PROVIDER_KINDS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama"}
 BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "provider_failover"}
 STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider"}
+INTEGER_SETTINGS = {"session_retention_days", "memory_retention_days"}
+RETENTION_SETTING_KEYS = {"session_retention_days", "memory_retention_days"}
 
 
 class ProviderPayload(BaseModel):
@@ -64,6 +77,7 @@ class ProviderPayload(BaseModel):
     base_url: str = Field(min_length=8, max_length=2000)
     model: str = Field(min_length=1, max_length=300)
     api_key: str | None = Field(default=None, max_length=20_000)
+    allow_private_network: bool = False
     make_active: bool = False
 
     @field_validator("kind")
@@ -131,13 +145,27 @@ class TimerPayload(BaseModel):
     label: str = Field(default="Timer", min_length=1, max_length=200)
 
 
+class DataClearPayload(BaseModel):
+    scope: str
+    confirmation: str = Field(min_length=1, max_length=32)
+
+    @field_validator("scope")
+    @classmethod
+    def valid_scope(cls, value: str) -> str:
+        value = value.strip().lower()
+        allowed = {"conversations", "memories", "documents", "reminders", "activity", "providers", "all"}
+        if value not in allowed:
+            raise ValueError(f"Clear scope must be one of: {', '.join(sorted(allowed))}")
+        return value
+
+
 class ConnectionManager:
     def __init__(self) -> None:
         self.connections: set[WebSocket] = set()
         self.locks: dict[WebSocket, asyncio.Lock] = {}
 
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
+    def register(self, websocket: WebSocket) -> None:
+        """Register only after request guards and authentication have passed."""
         self.connections.add(websocket)
         self.locks[websocket] = asyncio.Lock()
 
@@ -184,10 +212,18 @@ def bootstrap() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    data_lifecycle.apply_retention()
     bootstrap()
+    last_retention_check = time.monotonic()
 
     async def watch_reminders() -> None:
+        nonlocal last_retention_check
         while True:
+            if time.monotonic() - last_retention_check >= 3600:
+                removed = data_lifecycle.apply_retention()
+                last_retention_check = time.monotonic()
+                if any(removed.values()):
+                    await manager.broadcast({"type": "data_retention", "removed": removed})
             for item in reminders.pop_due():
                 event = db.add_event("reminder_due", f"{item['kind'].title()} due · {item['title']}", item["due_at"])
                 await manager.broadcast({"type": "reminder_due", "reminder": item})
@@ -213,6 +249,9 @@ app = FastAPI(
     version=__version__,
     description="Provider-agnostic personal agent runtime with local memory and supervised evolution.",
     lifespan=lifespan,
+    docs_url="/docs" if API_DOCS else None,
+    redoc_url="/redoc" if API_DOCS else None,
+    openapi_url="/openapi.json" if API_DOCS else None,
 )
 
 
@@ -221,23 +260,50 @@ async def provider_error_handler(request: Request, exc: ProviderError) -> JSONRe
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
-cors_origins = [origin.strip() for origin in os.getenv("ULTRON_CORS_ORIGINS", "").split(",") if origin.strip()]
-if cors_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=sorted(CORS_ALLOWLIST),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-Ultron-Token"],
+)
+
+
+def _guarded_response(request: Request, detail: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=403,
+        content={"detail": detail},
+        headers=SECURITY_HEADERS,
     )
+
+
+@app.middleware("http")
+async def guard_http_request(request: Request, call_next: Any) -> Any:
+    host = request.headers.get("Host", "")
+    origin = request.headers.get("Origin", "")
+    if not host_allowed(host, ALLOWED_HOSTS):
+        return _guarded_response(request, "The request Host is not in the local runtime allowlist.")
+    if not origin_allowed(origin, host, CORS_ORIGIN_KEYS, ALLOWED_HOSTS):
+        return _guarded_response(request, "The request Origin is not in the local runtime allowlist.")
+    response = await call_next(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers[key] = value
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def tokens_match(supplied: str) -> bool:
+    if not API_TOKEN:
+        return True
+    return secrets.compare_digest(supplied.encode("utf-8"), API_TOKEN.encode("utf-8"))
 
 
 async def require_api_token(request: Request) -> None:
     if not API_TOKEN:
         return
-    authorization = request.headers.get("Authorization", "")
-    supplied = authorization.removeprefix("Bearer ").strip() or request.headers.get("X-Ultron-Token", "")
-    if not secrets.compare_digest(supplied, API_TOKEN):
+    supplied = bearer_token(request.headers.get("Authorization", "")) or request.headers.get("X-Ultron-Token", "")
+    if not tokens_match(supplied):
         raise HTTPException(status_code=401, detail="A valid ULTRON_API_TOKEN is required.")
 
 
@@ -245,7 +311,9 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_api_token)])
 
 
 def native_requested(request: Request) -> bool:
-    return NATIVE_SHELL or request.headers.get("X-Ultron-Native") == "1"
+    # A browser header is not proof of a native process. Only the sidecar's
+    # supervised environment can elevate desktop feature availability.
+    return NATIVE_SHELL
 
 
 def message_row(row: Any) -> dict[str, Any]:
@@ -290,6 +358,7 @@ def provider_config(payload: ProviderPayload, provider_id: str, api_key: str = "
         base_url=payload.base_url.strip().rstrip("/"),
         model=payload.model.strip(),
         api_key=api_key,
+        allow_private_network=payload.allow_private_network,
     )
     config.validate()
     return config
@@ -351,8 +420,8 @@ async def create_provider(payload: ProviderPayload) -> dict[str, Any]:
     now = utc_now()
     try:
         db.execute(
-            "INSERT INTO providers(id, name, kind, base_url, model, encrypted_key, key_hint, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO providers(id, name, kind, base_url, model, encrypted_key, allow_private_network, key_hint, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 provider_id,
                 config.name,
@@ -360,6 +429,7 @@ async def create_provider(payload: ProviderPayload) -> dict[str, Any]:
                 config.base_url,
                 config.model,
                 vault.encrypt(api_key) if api_key else None,
+                int(config.allow_private_network),
                 vault.hint(api_key) if api_key else "",
                 now,
                 now,
@@ -386,9 +456,9 @@ async def update_provider(provider_id: str, payload: ProviderPayload) -> dict[st
     encrypted = vault.encrypt(new_key) if new_key else existing["encrypted_key"]
     hint = vault.hint(new_key) if new_key else existing["key_hint"]
     db.execute(
-        "UPDATE providers SET name = ?, kind = ?, base_url = ?, model = ?, encrypted_key = ?, key_hint = ?, updated_at = ? "
+        "UPDATE providers SET name = ?, kind = ?, base_url = ?, model = ?, encrypted_key = ?, allow_private_network = ?, key_hint = ?, updated_at = ? "
         "WHERE id = ?",
-        (config.name, config.kind, config.base_url, config.model, encrypted, hint, utc_now(), provider_id),
+        (config.name, config.kind, config.base_url, config.model, encrypted, int(config.allow_private_network), hint, utc_now(), provider_id),
     )
     if payload.make_active:
         db.set_settings({"active_provider": provider_id})
@@ -441,14 +511,22 @@ async def discover_provider_models(payload: ProviderPayload) -> dict[str, Any]:
     """Discover model IDs from OpenAI-compatible endpoints without saving credentials."""
     if payload.kind not in {"openai", "openai_compatible", "ollama"}:
         raise HTTPException(status_code=400, detail="Model discovery is available for OpenAI-compatible endpoints.")
-    base_url = payload.base_url.strip().rstrip("/")
-    if not base_url.startswith(("http://", "https://")) or "?" in base_url or "#" in base_url:
-        raise HTTPException(status_code=400, detail="Enter a valid HTTP(S) base URL without query parameters.")
-    headers = {"Accept": "application/json"}
-    if payload.api_key:
-        headers["Authorization"] = f"Bearer {payload.api_key.strip()}"
+    config = provider_config(payload, "discovery", (payload.api_key or "").strip())
+    base_url = config.base_url
     try:
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+        target = await validate_outbound_url(base_url, allow_private=config.allow_private_network)
+    except NetworkPolicyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    headers = {"Accept": "application/json"}
+    if config.api_key:
+        headers["Authorization"] = f"Bearer {config.api_key}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=12.0,
+            follow_redirects=False,
+            trust_env=False,
+            transport=PinnedHTTPTransport(target),
+        ) as client:
             response = await client.get(f"{base_url}/models", headers=headers)
         response.raise_for_status()
         body = response.json()
@@ -903,9 +981,13 @@ async def get_settings() -> dict[str, Any]:
 
 @router.patch("/settings")
 async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS
+    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS - INTEGER_SETTINGS
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown settings: {', '.join(sorted(unknown))}")
+    for key in INTEGER_SETTINGS & set(values):
+        value = values[key]
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3650:
+            raise HTTPException(status_code=400, detail=f"{key} must be 0 or between 1 and 3650 days.")
     for key in BOOLEAN_SETTINGS & set(values):
         if not isinstance(values[key], bool):
             raise HTTPException(status_code=400, detail=f"{key} must be true or false.")
@@ -928,8 +1010,45 @@ async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
         if selected != "demo" and not db.query_one("SELECT id FROM providers WHERE id = ?", (selected,)):
             raise HTTPException(status_code=400, detail="Selected provider does not exist.")
     updated = db.set_settings(values)
+    removed = data_lifecycle.apply_retention() if RETENTION_SETTING_KEYS & set(values) else {"sessions": 0, "memories": 0}
     await manager.broadcast({"type": "settings_changed", "settings": updated})
-    return {"settings": updated}
+    if any(removed.values()):
+        await manager.broadcast({"type": "data_retention", "removed": removed})
+    return {"settings": updated, "retention_removed": removed}
+
+
+@router.post("/data/clear")
+async def clear_local_data(payload: DataClearPayload) -> dict[str, Any]:
+    try:
+        DataLifecycle.validate_clear(payload.scope, payload.confirmation)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Stop writers only after confirmation; otherwise a cancelled run or tool
+    # could recreate data immediately after the user confirmed its removal.
+    tasks = list(runtime.active_tasks.values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        result = data_lifecycle.clear(payload.scope, payload.confirmation)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.scope == "all":
+        tools.deactivate_all_dynamic()
+    result["credential_key_rotated"] = False
+    if payload.scope in {"providers", "all"}:
+        try:
+            result["credential_key_rotated"] = vault.rotate_local_key()
+        except OSError:
+            result["warning"] = (
+                "Saved credentials were removed, but the local key file could not be rotated. "
+                "Protect or remove the old key file manually before adding new credentials."
+            )
+    if payload.scope in {"providers", "all"} and not result["credential_key_rotated"] and "warning" not in result:
+        result["note"] = "An externally managed ULTRON_MASTER_KEY was not changed."
+    await manager.broadcast({"type": "data_cleared", "scope": payload.scope, "removed": result["removed"]})
+    return result
 
 
 @router.get("/export")
@@ -938,7 +1057,7 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
-        "schema_version": 1,
+        "schema_version": 2,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
@@ -963,7 +1082,7 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
     if encoded_size > 8_000_000:
         raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
-    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) != 1:
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2}:
         raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
 
     sessions_in = payload.get("sessions", [])
@@ -1098,14 +1217,26 @@ app.include_router(router)
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    await manager.connect(websocket)
+    host = websocket.headers.get("Host", "")
+    origin = websocket.headers.get("Origin", "")
+    if not host_allowed(host, ALLOWED_HOSTS) or not origin_allowed(
+        origin, host, CORS_ORIGIN_KEYS, ALLOWED_HOSTS
+    ):
+        await websocket.close(code=1008, reason="Request origin or host is not allowed")
+        return
+    await websocket.accept()
     try:
-        if API_TOKEN:
+        header_token = bearer_token(websocket.headers.get("Authorization", ""))
+        authenticated = not API_TOKEN or tokens_match(header_token)
+        if API_TOKEN and not authenticated:
             first = await asyncio.wait_for(websocket.receive_json(), timeout=15)
-            supplied = str(first.get("token") or "") if first.get("type") == "auth" else ""
-            if not secrets.compare_digest(supplied, API_TOKEN):
+            supplied = str(first.get("token") or "") if isinstance(first, dict) and first.get("type") == "auth" else ""
+            if not tokens_match(supplied):
                 await websocket.close(code=4401, reason="Authentication required")
                 return
+        # Until this point the socket is absent from ConnectionManager and can
+        # receive no broadcasts, reminders, memory events, or agent output.
+        manager.register(websocket)
         await manager.send(websocket, {"type": "connected", "version": __version__})
 
         async def emit(event: dict[str, Any]) -> None:
@@ -1148,7 +1279,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 provider_id=str(payload.get("provider_id") or "") or None,
                 run_id=run_id,
             )
-    except (WebSocketDisconnect, asyncio.TimeoutException, json.JSONDecodeError):
+    except (WebSocketDisconnect, TimeoutError, json.JSONDecodeError):
         pass
     except Exception:
         with suppress(Exception):

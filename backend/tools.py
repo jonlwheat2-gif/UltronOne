@@ -1,12 +1,9 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import json
 import math
 import operator
-import os
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -15,12 +12,13 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from bs4 import BeautifulSoup
 
 from .config import SAFE_SKILL_TOOLS, WORKSPACE_DIR
 from .database import Database
 from .evolution import ProposalStore
+from .html_results import MAX_SEARCH_RESPONSE_BYTES, parse_search_results, read_bounded_text
 from .memory import MemoryStore
+from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
 
 
 def object_schema(
@@ -212,6 +210,11 @@ class ToolRegistry:
         if tool and tool.dynamic:
             self._tools.pop(name, None)
 
+    def deactivate_all_dynamic(self) -> None:
+        for name, tool in list(self._tools.items()):
+            if tool.dynamic:
+                self._tools.pop(name, None)
+
     async def _unused_handler(self, arguments: dict[str, Any], context: ToolContext) -> Any:
         raise ToolError("Dynamic skill handler was not bound to a runtime.")
 
@@ -317,24 +320,33 @@ class ToolRegistry:
         limit = int(args.get("max_results", 5))
         if not query:
             raise ToolError("Search query cannot be empty.")
+        search_url = "https://html.duckduckgo.com/html/"
         try:
+            target = await validate_outbound_url(search_url)
             async with httpx.AsyncClient(
                 timeout=20,
                 follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(target),
                 headers={"User-Agent": "Mozilla/5.0 (compatible; UltronOne/0.1; personal-agent)"},
             ) as client:
-                response = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
-                response.raise_for_status()
+                async with client.stream("GET", search_url, params={"q": query}) as response:
+                    response.raise_for_status()
+                    html = await read_bounded_text(response, maximum_bytes=MAX_SEARCH_RESPONSE_BYTES)
+        except NetworkPolicyError as exc:
+            raise ToolError(str(exc)) from exc
         except httpx.HTTPError as exc:
             raise ToolError(f"Web search is temporarily unavailable: {exc}") from exc
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
 
-        soup = BeautifulSoup(response.text, "html.parser")
+        try:
+            parsed_results = parse_search_results(html)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
         results = []
-        for element in soup.select(".result"):
-            title_element = element.select_one(".result__a")
-            if not title_element:
-                continue
-            href = str(title_element.get("href") or "")
+        for result in parsed_results:
+            href = result["url"]
             if "uddg=" in href:
                 href = parse_qs(urlparse(href).query).get("uddg", [href])[0]
             if href.startswith("//"):
@@ -342,14 +354,7 @@ class ToolRegistry:
             parsed = urlparse(href)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 continue
-            snippet_element = element.select_one(".result__snippet")
-            results.append(
-                {
-                    "title": title_element.get_text(" ", strip=True)[:500],
-                    "url": href,
-                    "snippet": snippet_element.get_text(" ", strip=True)[:1200] if snippet_element else "",
-                }
-            )
+            results.append({**result, "url": href})
             if len(results) >= limit:
                 break
         return {

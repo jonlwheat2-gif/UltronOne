@@ -4,6 +4,11 @@ from typing import Any
 
 import httpx
 
+from ..network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
+
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
 WEATHER_CODES = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
     45: "Fog", 48: "Rime fog", 51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
@@ -21,9 +26,21 @@ async def forecast(
     location = (location or "").strip()
     if not 2 <= len(location) <= 120:
         raise ValueError("Location must contain 2–120 characters.")
-    async with httpx.AsyncClient(timeout=20, follow_redirects=False, transport=transport) as client:
+    request_transport = transport
+    if request_transport is None:
+        try:
+            targets = [await validate_outbound_url(url) for url in (GEOCODING_URL, FORECAST_URL)]
+            request_transport = PinnedHTTPTransport(targets)
+        except NetworkPolicyError as exc:
+            raise httpx.HTTPError("The weather service network policy rejected the connection.") from exc
+    async with httpx.AsyncClient(
+        timeout=20,
+        follow_redirects=False,
+        trust_env=False,
+        transport=request_transport,
+    ) as client:
         geo_response = await client.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
+            GEOCODING_URL,
             params={"name": location, "count": 1, "language": "en", "format": "json"},
         )
         geo_response.raise_for_status()
@@ -32,7 +49,7 @@ async def forecast(
             raise ValueError(f"No location matched '{location}'.")
         place = geo_results[0]
         response = await client.get(
-            "https://api.open-meteo.com/v1/forecast",
+            FORECAST_URL,
             params={
                 "latitude": place["latitude"],
                 "longitude": place["longitude"],

@@ -36,6 +36,7 @@ export interface Provider {
   model: string
   key_hint: string
   has_key: boolean
+  allow_private_network: boolean
   enabled: boolean
   active: boolean
   created_at: string
@@ -49,6 +50,7 @@ export interface MemoryItem {
   source: string
   created_at: string
   updated_at: string
+  last_used_at?: string | null
   score?: number
 }
 
@@ -90,6 +92,8 @@ export interface Settings {
   proactive_suggestions: boolean
   voice_replies: boolean
   provider_failover: boolean
+  session_retention_days: number
+  memory_retention_days: number
 }
 
 export interface ActivityEvent {

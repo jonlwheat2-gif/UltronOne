@@ -5,7 +5,6 @@ import math
 import re
 import sqlite3
 import uuid
-from collections import Counter
 from typing import Any
 
 from .database import Database, utc_now
@@ -72,6 +71,7 @@ class MemoryStore:
             "source": row["source"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "last_used_at": row["last_used_at"],
             "score": score,
         }
 
@@ -89,9 +89,9 @@ class MemoryStore:
 
         with self.db.transaction() as conn:
             conn.execute(
-                "INSERT INTO memories(id, content, tags, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (memory_id, content, json.dumps(clean_tags), source, now, now),
+                "INSERT INTO memories(id, content, tags, source, created_at, updated_at, last_used_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, content, json.dumps(clean_tags), source, now, now, now),
             )
             conn.execute(
                 "INSERT INTO memories_fts(id, content, tags) VALUES (?, ?, ?)",
@@ -156,7 +156,17 @@ class MemoryStore:
             if score > 0:
                 scored.append((score, row))
         scored.sort(key=lambda item: (item[0], item[1]["created_at"]), reverse=True)
-        return [self._row(row, score) for score, row in scored[:limit]]
+        selected = scored[:limit]
+        if selected:
+            # Retrieval, not merely inspection, counts as use for opt-in retention.
+            ids = [row["id"] for _, row in selected]
+            placeholders = ",".join("?" for _ in ids)
+            self.db.execute(
+                f"UPDATE memories SET last_used_at = ? WHERE id IN ({placeholders})",
+                (utc_now(), *ids),
+            )
+            selected = [(score, self.db.query_one("SELECT * FROM memories WHERE id = ?", (row["id"],))) for score, row in selected]
+        return [self._row(row, score) for score, row in selected if row is not None]
 
     def delete(self, memory_id: str) -> bool:
         with self.db.transaction() as conn:

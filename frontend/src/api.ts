@@ -48,7 +48,6 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (isNativeShell()) headers.set('X-Ultron-Native', '1')
   const response = await fetch(`${apiBase}/api${path}`, { ...options, headers })
   if (!response.ok) {
     let detail = `Request failed (${response.status})`
@@ -111,6 +110,7 @@ export const api = {
   cancelReminder: (id: string) => request<{ cancelled: boolean }>(`/desktop/reminders/${id}`, json('DELETE')),
   export: () => request<Record<string, unknown>>('/export'),
   importData: (data: unknown) => request<any>('/import', json('POST', data)),
+  clearData: (scope: string, confirmation: string) => request<any>('/data/clear', json('POST', { scope, confirmation })),
 }
 
 export const webSocketUrl = () => {

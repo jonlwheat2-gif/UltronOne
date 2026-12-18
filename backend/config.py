@@ -3,6 +3,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from .runtime_security import (
+    DEFAULT_ALLOWED_ORIGINS,
+    configured_origins,
+    host_allowed,
+    validate_bind,
+)
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.getenv("ULTRON_DATA_DIR", str(ROOT_DIR / "data"))).expanduser().resolve()
 DB_PATH = Path(os.getenv("ULTRON_DB_PATH", str(DATA_DIR / "ultron.db"))).expanduser().resolve()
@@ -13,6 +20,22 @@ PORT = int(os.getenv("ULTRON_PORT", "8765"))
 API_TOKEN = os.getenv("ULTRON_API_TOKEN", "").strip()
 NATIVE_SHELL = os.getenv("ULTRON_NATIVE_SHELL", "").strip().lower() in {"1", "true", "yes"}
 TIMEZONE = os.getenv("ULTRON_TIMEZONE", "America/Chicago")
+ALLOWED_HOSTS = frozenset(
+    host.strip().lower() for host in os.getenv("ULTRON_ALLOWED_HOSTS", "").split(",") if host.strip()
+)
+CORS_ORIGINS = frozenset(
+    origin.strip() for origin in os.getenv("ULTRON_CORS_ORIGINS", "").split(",") if origin.strip()
+)
+CORS_ALLOWLIST = DEFAULT_ALLOWED_ORIGINS | CORS_ORIGINS
+try:
+    CORS_ORIGIN_KEYS = configured_origins(CORS_ALLOWLIST)
+    validate_bind(HOST, API_TOKEN, ALLOWED_HOSTS)
+    # Validate configured host entries at startup rather than failing each request.
+    if any(not host_allowed(host, ALLOWED_HOSTS) for host in ALLOWED_HOSTS):
+        raise ValueError("ULTRON_ALLOWED_HOSTS contains an invalid hostname.")
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+API_DOCS = os.getenv("ULTRON_API_DOCS", "").strip().lower() in {"1", "true", "yes"}
 
 DEFAULT_SETTINGS: dict[str, object] = {
     "active_provider": "demo",
@@ -26,6 +49,9 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "proactive_suggestions": False,
     "voice_replies": False,
     "provider_failover": False,
+    # Zero keeps data indefinitely. Nonzero retention is always opt-in.
+    "session_retention_days": 0,
+    "memory_retention_days": 0,
 }
 
 # Capabilities that generated skills may compose. Deliberately no shell, arbitrary

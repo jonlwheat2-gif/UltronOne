@@ -24,7 +24,7 @@ def test_export_import_merges_safe_data_only(client: TestClient) -> None:
         }],
         "settings": {
             "assistant_name": "Imported Ultron", "active_provider": "missing-provider",
-            "provider_failover": True,
+            "provider_failover": True, "memory_retention_days": 1, "session_retention_days": 1,
         },
         "providers": [{"name": "Imported provider", "api_key": "must-not-import"}],
     }
@@ -44,6 +44,8 @@ def test_export_import_merges_safe_data_only(client: TestClient) -> None:
     assert settings["assistant_name"] == "Imported Ultron"
     assert settings["active_provider"] == original_active
     assert settings["provider_failover"] is False
+    assert settings["memory_retention_days"] == 0
+    assert settings["session_retention_days"] == 0
     exported = client.get("/api/export").text
     assert "must-not-import" not in exported
 

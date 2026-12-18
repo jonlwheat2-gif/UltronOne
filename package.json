@@ -13,8 +13,10 @@
     "build:sidecar": "node scripts/python.mjs scripts/build_sidecar.py",
     "icons": "node scripts/python.mjs scripts/generate_icons.py",
     "test": "node scripts/python.mjs -m pytest",
+    "lint": "node scripts/python.mjs -m ruff check backend tests runtime_entry.py scripts",
+    "audit:python": "node scripts/python.mjs -m pip_audit -r requirements-dev.txt -r desktop-requirements-windows.txt",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
+    "tauri:dev": "node scripts/tauri-dev.mjs",
     "tauri:build": "npm run build:sidecar && tauri build"
   },
   "devDependencies": {

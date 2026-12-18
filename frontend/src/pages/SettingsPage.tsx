@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  AlertTriangle,
   Bot,
   Brain,
   Download,
@@ -9,6 +10,7 @@ import {
   ShieldCheck,
   Upload,
   Sparkles,
+  Trash2,
   User,
   Volume2,
 } from 'lucide-react'
@@ -27,6 +29,9 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
   const [busy, setBusy] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [clearScope, setClearScope] = useState('conversations')
+  const [clearConfirmation, setClearConfirmation] = useState('')
+  const [clearing, setClearing] = useState(false)
 
   useEffect(() => setForm(settings), [settings])
 
@@ -90,6 +95,32 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
     }
   }
 
+  const clearData = async () => {
+    const expected = clearScope === 'all' ? 'RESET' : 'DELETE'
+    if (clearConfirmation !== expected) {
+      notify(`Type ${expected} exactly to confirm this destructive action.`, 'error')
+      return
+    }
+    const confirmed = window.confirm(
+      clearScope === 'all'
+        ? 'Reset all ULTRON ONE app data? This removes conversations, memories, providers and saved keys, skills, reminders, settings, and activity. Dedicated workspace files are not deleted. An externally managed master key is not changed.'
+        : `Clear the selected ${clearScope} data? Active agent runs will be cancelled. Dedicated workspace files are not deleted.`,
+    )
+    if (!confirmed) return
+    setClearing(true)
+    try {
+      const result = await api.clearData(clearScope, clearConfirmation)
+      await onImported()
+      setClearConfirmation('')
+      const removed = Object.values(result.removed || {}).reduce<number>((total, count) => total + Number(count), 0)
+      notify(result.warning || `Cleared ${removed} local record${removed === 1 ? '' : 's'}.${result.note ? ` ${result.note}` : ''}`, result.warning ? 'error' : 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not clear local data.', 'error')
+    } finally {
+      setClearing(false)
+    }
+  }
+
   const toggles = [
     { key: 'auto_memory' as const, icon: Brain, title: 'Automatic memory', text: 'Allow the agent to save durable facts without a separate remember command. You can still inspect and delete every memory.' },
     { key: 'memory_retrieval' as const, icon: Brain, title: 'Memory retrieval', text: 'Inject relevant local memories into model context. Disabling this prevents memory content from being sent to providers.' },
@@ -121,11 +152,23 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
           <section className="panel settings-section">
             <div className="panel-heading"><div><div className="eyebrow">RUNTIME BOUNDARIES</div><h3>Permission controls</h3></div><ShieldCheck size={19} /></div>
             <div className="settings-toggles">{toggles.map(({ key, icon: Icon, title, text }) => <label key={key} className="settings-toggle"><div className="settings-toggle__icon"><Icon size={17} /></div><div><strong>{title}</strong><p>{text}</p></div><input type="checkbox" checked={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.checked })} /><span className="toggle-track"><i /></span></label>)}</div>
+            <div className="form-row retention-fields">
+              <label className="field"><span>Conversation retention <em>Days; 0 keeps indefinitely</em></span><input type="number" min={0} max={3650} value={form.session_retention_days} onChange={(event) => setForm({ ...form, session_retention_days: Number(event.target.value) })} /></label>
+              <label className="field"><span>Memory retention <em>Days since last retrieval; 0 keeps indefinitely</em></span><input type="number" min={0} max={3650} value={form.memory_retention_days} onChange={(event) => setForm({ ...form, memory_retention_days: Number(event.target.value) })} /></label>
+            </div>
+            <p className="muted-copy">Retention is opt-in and runs when saved, at startup, and hourly while the app is open. Imported files never enable it automatically.</p>
           </section>
         </div>
 
         <aside className="settings-side">
           <section className="panel settings-section"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Portable by default</h3></div><Download size={18} /></div><p className="muted-copy">Export conversations, memories, proposals, settings, and sanitized provider metadata as JSON.</p><div className="export-note"><ShieldCheck size={15} /><span>API keys and the encryption key are always excluded.</span></div><button className="secondary-button button-full" onClick={() => void exportData()} disabled={exporting}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />} Export local data</button><label className={`secondary-button button-full import-data-button ${importing ? 'is-disabled' : ''}`}>{importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />} Merge an export<input type="file" accept="application/json,.json" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; void importFile(file); event.currentTarget.value = '' }} /></label><p className="muted-copy">Import merges local text and settings. It skips credentials and tool traces; skills require a new approval.</p></section>
+          <section className="panel settings-section">
+            <div className="panel-heading"><div><div className="eyebrow">DESTRUCTIVE CONTROLS</div><h3>Clear local data</h3></div><AlertTriangle size={18} /></div>
+            <p className="muted-copy">Active runs stop first. Workspace files are never removed by these controls.</p>
+            <label className="field"><span>Data scope</span><select value={clearScope} onChange={(event) => { setClearScope(event.target.value); setClearConfirmation('') }}><option value="conversations">Conversations and messages</option><option value="memories">All memories and indexed documents</option><option value="documents">Indexed documents only</option><option value="reminders">Reminders and timers</option><option value="activity">Activity history</option><option value="providers">Providers and saved credentials</option><option value="all">Full app reset</option></select></label>
+            <label className="field"><span>Type {clearScope === 'all' ? 'RESET' : 'DELETE'} to confirm</span><input value={clearConfirmation} onChange={(event) => setClearConfirmation(event.target.value)} autoComplete="off" spellCheck={false} placeholder={clearScope === 'all' ? 'RESET' : 'DELETE'} /></label>
+            <button className="secondary-button button-full danger-button" onClick={() => void clearData()} disabled={clearing}>{clearing ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />} Clear selected data</button>
+          </section>
           <section className="panel settings-section"><div className="eyebrow">NATIVE WINDOWS</div><h3>Desktop controls live separately.</h3><p className="muted-copy">Microphone, wake word, UI automation, global shortcuts, tray, autostart, and high-risk workstation tools are managed from the Desktop feature center.</p><div className="boundary-list"><span>Opt-in native modules</span><span>Approval for irreversible actions</span><span>Emergency stop for Pilot</span><span>No silent self-modifying code</span></div></section>
         </aside>
       </div>

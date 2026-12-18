@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+import backend.main as main
+from backend.data_lifecycle import DataLifecycle
+from backend.database import Database
+from backend.memory import MemoryStore
+from backend.security import CredentialVault
+
+
+def add_session(db: Database, session_id: str, timestamp: str) -> None:
+    db.execute(
+        "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        (session_id, session_id, timestamp, timestamp),
+    )
+
+
+def test_schema_two_migrates_legacy_columns_and_preserves_data(tmp_path) -> None:
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE memories (
+            id TEXT PRIMARY KEY, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE providers (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, base_url TEXT NOT NULL,
+            model TEXT NOT NULL, encrypted_key TEXT, key_hint TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        INSERT INTO memories(id, content, tags, source, created_at, updated_at)
+        VALUES ('legacy-memory', 'Legacy retained fact', '[]', 'user', '2024-01-01T00:00:00+00:00', '2024-01-01T00:00:00+00:00');
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.close()
+
+    db = Database(path)
+    assert db.query_one("PRAGMA user_version")[0] == 2
+    memory = db.query_one("SELECT * FROM memories WHERE id = 'legacy-memory'")
+    assert memory["content"] == "Legacy retained fact"
+    assert memory["last_used_at"] == memory["created_at"]
+    provider_columns = {row["name"] for row in db.query("PRAGMA table_info(providers)")}
+    assert "allow_private_network" in provider_columns
+    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2}
+
+
+def test_corrupt_database_is_never_overwritten(tmp_path) -> None:
+    path = tmp_path / "corrupt.db"
+    original = b"this is not a sqlite database\x00\x01\x02"
+    path.write_bytes(original)
+    with pytest.raises(RuntimeError, match="preserved"):
+        Database(path)
+    assert path.read_bytes() == original
+
+
+def test_newer_schema_requires_an_upgrade(tmp_path) -> None:
+    path = tmp_path / "future.db"
+    db = Database(path)
+    db.execute("PRAGMA user_version = 99")
+    with pytest.raises(RuntimeError, match="newer than this runtime"):
+        Database(path)
+
+
+def test_retention_is_opt_in_and_uses_last_activity(tmp_path) -> None:
+    db = Database(tmp_path / "retention.db")
+    memories = MemoryStore(db)
+    lifecycle = DataLifecycle(db)
+    old_memory = memories.add("ancient comet trajectory", source="user")
+    new_memory = memories.add("current compact summary preference", source="user")
+    old_time = "2000-01-01T00:00:00+00:00"
+    db.execute(
+        "UPDATE memories SET created_at = ?, updated_at = ?, last_used_at = ? WHERE id = ?",
+        (old_time, old_time, old_time, old_memory["id"]),
+    )
+    add_session(db, "old-session", old_time)
+    add_session(db, "new-session", "2999-01-01T00:00:00+00:00")
+
+    assert lifecycle.apply_retention() == {"sessions": 0, "memories": 0}
+    db.set_settings({"session_retention_days": 30, "memory_retention_days": 30})
+    assert lifecycle.apply_retention() == {"sessions": 1, "memories": 1}
+    assert db.query_one("SELECT id FROM memories WHERE id = ?", (old_memory["id"],)) is None
+    assert db.query_one("SELECT id FROM memories WHERE id = ?", (new_memory["id"],)) is not None
+    assert db.query_one("SELECT id FROM sessions WHERE id = 'old-session'") is None
+    assert db.query_one("SELECT id FROM sessions WHERE id = 'new-session'") is not None
+    assert memories.search("ancient comet") == []
+
+
+def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
+    db = Database(tmp_path / "clear.db")
+    memories = MemoryStore(db)
+    lifecycle = DataLifecycle(db)
+    now = "2026-01-01T00:00:00+00:00"
+    user_memory = memories.add("ordinary user fact", source="user")
+    document_memory = memories.add("indexed document passage", source="doc:abc123def456:notes.txt")
+    add_session(db, "session-to-clear", now)
+    db.execute(
+        "INSERT INTO reminders(id, title, due_at, created_at) VALUES ('reminder', 'Test', ?, ?)",
+        (now, now),
+    )
+    db.execute(
+        "INSERT INTO providers(id, name, kind, base_url, model, created_at, updated_at) "
+        "VALUES ('provider', 'Provider', 'openai_compatible', 'https://example.com/v1', 'model', ?, ?)",
+        (now, now),
+    )
+    db.set_settings({"active_provider": "provider"})
+    document = db.query_one("SELECT id FROM memories WHERE source LIKE 'doc:%'")
+    db.execute(
+        "INSERT INTO memory_edges(source_id, target_id, relation, created_at) VALUES (?, ?, 'related', ?)",
+        (document["id"], user_memory["id"], now),
+    )
+
+    removed = lifecycle.clear("documents", "DELETE")
+    assert removed["removed"]["memories"] == 1
+    assert db.query_one("SELECT id FROM memories WHERE id = ?", (user_memory["id"],)) is not None
+    assert db.query_one("SELECT id FROM memories WHERE id = ?", (document_memory["id"],)) is None
+    assert db.query("SELECT * FROM memory_edges") == []
+
+    with pytest.raises(ValueError, match="RESET"):
+        lifecycle.clear("all", "DELETE")
+    assert db.query_one("SELECT id FROM sessions WHERE id = 'session-to-clear'") is not None
+
+    lifecycle.clear("providers", "DELETE")
+    assert db.get_settings()["active_provider"] == "demo"
+    result = lifecycle.clear("all", "RESET")
+    assert result["scope"] == "all"
+    for table in ("sessions", "messages", "runs", "memories", "providers", "proposals", "reminders", "events", "desktop_features"):
+        assert db.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"] == 0
+    assert db.get_settings()["active_provider"] == "demo"
+    assert db.get_settings()["memory_retention_days"] == 0
+    assert db.query_one("PRAGMA user_version")[0] == 2
+
+
+def test_file_backed_credential_key_rotation_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ULTRON_MASTER_KEY", raising=False)
+    vault = CredentialVault(tmp_path)
+    old_ciphertext = vault.encrypt("old-provider-key")
+    assert vault.rotate_local_key() is True
+    with pytest.raises(RuntimeError, match="cannot be decrypted"):
+        vault.decrypt(old_ciphertext)
+    new_ciphertext = vault.encrypt("new-provider-key")
+    assert CredentialVault(tmp_path).decrypt(new_ciphertext) == "new-provider-key"
+    assert not list(tmp_path.glob(".master-rotate-*"))
+
+
+def test_external_master_key_is_never_rotated(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ULTRON_MASTER_KEY", "externally-managed-test-key")
+    vault = CredentialVault(tmp_path)
+    assert vault.rotate_local_key() is False
+    assert not (tmp_path / ".master.key").exists()
+
+
+def test_clear_api_requires_confirmation_and_uses_lifecycle_service(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeLifecycle:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def clear(self, scope: str, confirmation: str):
+            self.calls.append((scope, confirmation))
+            if confirmation != "DELETE":
+                raise ValueError("Type DELETE exactly to confirm this destructive action.")
+            return {"scope": scope, "removed": {"memories": 2}}
+
+    fake = FakeLifecycle()
+    monkeypatch.setattr(main, "data_lifecycle", fake)
+    monkeypatch.setattr(main.runtime, "active_tasks", {})
+    rejected = client.post("/api/data/clear", json={"scope": "memories", "confirmation": "no"})
+    assert rejected.status_code == 400
+    response = client.post("/api/data/clear", json={"scope": "memories", "confirmation": "DELETE"})
+    assert response.status_code == 200, response.text
+    assert response.json()["removed"] == {"memories": 2}
+    assert fake.calls == [("memories", "DELETE")]
+
+
+@pytest.mark.asyncio
+async def test_rejected_clear_does_not_cancel_active_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    class TaskThatMustNotBeCancelled:
+        def cancel(self) -> None:
+            raise AssertionError("A rejected clear must not cancel active runs")
+
+    monkeypatch.setattr(main.runtime, "active_tasks", {"run": TaskThatMustNotBeCancelled()})
+    with pytest.raises(main.HTTPException) as rejected:
+        await main.clear_local_data(main.DataClearPayload(scope="all", confirmation="wrong"))
+    assert rejected.value.status_code == 400
+
+
+def test_retention_settings_validation_and_export_version(client: TestClient) -> None:
+    rejected = client.patch("/api/settings", json={"memory_retention_days": -1})
+    assert rejected.status_code == 400
+    accepted = client.patch("/api/settings", json={"memory_retention_days": 0, "session_retention_days": 0})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["retention_removed"] == {"sessions": 0, "memories": 0}
+    assert client.get("/api/export").json()["schema_version"] == 2
