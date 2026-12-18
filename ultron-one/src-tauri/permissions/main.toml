@@ -1,0 +1,13 @@
+[[permission]]
+identifier = "allow-main-native"
+description = "Allows the main window to supervise its local runtime and native shell settings"
+commands.allow = [
+  "runtime_config",
+  "runtime_status",
+  "native_logs",
+  "show_main",
+  "toggle_hud",
+  "set_autostart",
+  "autostart_status",
+  "native_notify",
+]

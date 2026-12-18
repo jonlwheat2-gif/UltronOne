@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from typing import Any
+
+# Status describes this clean-room implementation, not the upstream project's
+# README. "planned" means there is no button pretending the capability works.
+# Tuple: id, name, category, description, source, status, risk, runtime,
+#         approval_required, dependency, notes
+_RAW: list[tuple[str, str, str, str, str, str, str, str, bool, str, str]] = [
+    ("byok", "BYOK credential vault", "Intelligence", "Encrypted, write-only provider keys with native adapter selection.", "shared", "ready", "low", "core", False, "", "Local key file or ULTRON_MASTER_KEY; OS keychain integration is planned."),
+    ("provider-adapters", "OpenAI, Anthropic & Gemini adapters", "Intelligence", "Native request/tool-call translation without vendor SDK lock-in.", "shared", "ready", "low", "core", False, "", ""),
+    ("openai-compatible", "OpenAI-compatible providers", "Intelligence", "OpenRouter, Groq, DeepSeek, vLLM, LM Studio, and compatible servers.", "openultron", "ready", "low", "core", False, "", ""),
+    ("ollama", "Ollama local models", "Intelligence", "Local model provider through Ollama's OpenAI-compatible API.", "openultron", "ready", "low", "integration", False, "Ollama", "Automatic model pulling and offline fallback are partial."),
+    ("model-failover", "OmniRoute-style model failover", "Intelligence", "Ordered provider/model fallback with no silent local-to-cloud route.", "openultron", "planned", "medium", "core", False, "", "Single active provider currently works; failover chains are not yet implemented."),
+    ("agent-loop", "Agentic tool loop", "Intelligence", "Persistent multi-step model and tool execution with cancellation.", "shared", "ready", "medium", "core", False, "", ""),
+    ("local-demo", "Local demo runtime", "Intelligence", "Clearly labeled deterministic intents with no model or network calls.", "shared", "ready", "low", "core", False, "", ""),
+    ("sessions", "Persistent conversations", "Core", "SQLite sessions, full tool traces, runs, and cancellation state.", "shared", "ready", "low", "core", False, "", ""),
+    ("cerebro-memory", "Project Cerebro memory graph", "Memory", "Local FTS/lexical recall, weighted relationship edges, and graph inspection.", "ultron", "partial", "privacy", "core", False, "", "Dense embeddings, encrypted graph storage, and multi-hop traversal are not yet parity-complete."),
+    ("workspace-recall", "Workspace recall", "Memory", "Recall prior facts and preferences through the local memory index.", "ultron", "ready", "privacy", "core", False, "", ""),
+    ("self-evolution", "Project Prometheus evolution", "Evolution", "Reviewed, hot-loadable declarative skills with execution-time tool allowlists.", "ultron", "partial", "high", "core", True, "", "Safe alternative to upstream arbitrary Python synthesis/hot-loading; parity intentionally differs."),
+    ("macro-protocol", "Macro protocol", "Evolution", "Compose approved multi-step skills from allowlisted tools.", "ultron", "partial", "medium", "core", True, "", "Declarative skills cover part of the macro use case."),
+    ("dev-agent", "Dev agent", "Development", "Multi-step coding assistance through the general agent and workspace reads.", "ultron", "partial", "high", "core", True, "", "Autonomous multi-file edits and tests are not yet enabled."),
+    ("code-helper", "Code helper", "Development", "Explain, debug, and improve code through chat.", "ultron", "partial", "low", "core", False, "", "No dedicated repository-wide code intelligence index yet."),
+    ("git-sentinel", "Git Sentinel", "Development", "Git status, diff summaries, branches, and approved conventional commits.", "ultron", "planned", "high", "python", True, "Git", ""),
+    ("drone-swarm", "Drone swarm sub-agents", "Intelligence", "Parallel restricted research and monitoring workers.", "ultron", "planned", "high", "core", True, "", "Nested skills are currently serial and recursion-limited."),
+    ("reactive-hud", "Reactive neural HUD", "Desktop", "Canvas neural core with idle, thinking, acting, and responding states.", "shared", "partial", "low", "tauri", False, "Tauri", "Browser canvas exists; native floating window and avatar/lip-sync modes remain."),
+    ("floating-orb", "Floating orb & system tray", "Desktop", "Always-on-top orb, tray menu, single instance, and global show/hide shortcut.", "openultron", "partial", "low", "tauri", False, "Tauri", "Native source is being added; Windows build validation is required."),
+    ("humanoid-mode", "Humanoid Sentinel mode", "Desktop", "Optional holographic humanoid avatar with viseme/lip-sync states.", "openultron", "planned", "low", "tauri", False, "CC-BY asset", "Requires separate asset attribution and license review."),
+    ("hud-workspace-modes", "Workspace Matrix HUD modes", "Desktop", "Coding, gaming, study, chill, search, purge, sentry, and cognition visual modes.", "ultron", "planned", "low", "tauri", False, "", ""),
+    ("global-shortcut", "Global wake shortcut", "Desktop", "Ctrl+Shift+U toggles the native command center or floating HUD.", "shared", "partial", "low", "tauri", False, "Tauri", ""),
+    ("autostart", "Windows autostart", "Desktop", "Optional per-user launch at sign-in.", "openultron", "partial", "low", "tauri", False, "Tauri", ""),
+    ("auto-update", "Desktop auto-update", "Desktop", "Signed update artifacts and an explicit update approval flow.", "openultron", "planned", "high", "tauri", True, "Signing key", ""),
+    ("offline-wake-word", "Offline wake word", "Voice", "Local 'Ultron' wake-word detection without cloud audio.", "openultron", "planned", "privacy", "python", True, "openwakeword + audio", ""),
+    ("offline-stt", "Offline speech-to-text", "Voice", "Local microphone transcription with faster-whisper.", "openultron", "planned", "privacy", "python", True, "faster-whisper + audio", "Browser dictation exists but is not offline native STT."),
+    ("neural-tts", "Neural text-to-speech", "Voice", "Local or explicitly selected speech synthesis with spoken replies.", "openultron", "planned", "privacy", "python", True, "TTS + audio", "Browser speechSynthesis is an optional companion feature."),
+    ("voice-id", "Voice ID owner lock", "Voice", "Local voiceprint enrollment and speaker verification for owner-only control.", "openultron", "planned", "privacy", "python", True, "WeSpeaker + audio", "Requires model license attribution and explicit biometric consent."),
+    ("voice-matrix", "Project Deep-Vocal voice matrix", "Voice", "Offline metallic DSP, pitch shaping, and voice presets.", "ultron", "planned", "low", "python", False, "Audio DSP", ""),
+    ("audio-matrix", "Procedural audio matrix", "Voice", "Locally synthesized alerts, sonar, and interface sounds.", "ultron", "planned", "low", "python", False, "Audio", ""),
+    ("pilot", "Pilot UI automation", "Pilot", "Windows UI Automation element inspection and approved mouse/keyboard actions.", "openultron", "planned", "high", "python", True, "Windows + UIA", "No autonomous PC control is enabled in the current core."),
+    ("ghost-pilot", "Ghost Pilot input driver", "Pilot", "Optional organic pointer movement and human-cadence typing.", "ultron", "planned", "high", "python", True, "Windows + input", "Must share Pilot's owner lock and emergency stop."),
+    ("computer-control", "Computer control", "Pilot", "Click, type, shortcuts, screenshots, and window actions.", "ultron", "planned", "high", "python", True, "Windows + input", ""),
+    ("pilot-emergency-stop", "Pilot emergency stop", "Pilot", "Double-Esc, physical mouse movement, and explicit stop cancel active input.", "openultron", "planned", "high", "python", True, "Windows", "Safety requirement for every input module."),
+    ("pilot-confirmation", "Pilot risky-action confirmation", "Pilot", "Delete, send, buy, install, close, and credential-like actions require approval.", "openultron", "planned", "high", "python", True, "", "Password and card fields must be blocked."),
+    ("screen-vision", "Local screen vision", "Vision", "On-device screenshot analysis without uploading screen images.", "openultron", "planned", "privacy", "integration", True, "Local vision model", ""),
+    ("screen-mind-read", "Screen Mind Read", "Vision", "Screen capture and AI analysis of visible content.", "ultron", "planned", "privacy", "integration", True, "Screen + vision", ""),
+    ("optical-hud", "Optical HUD / OCR", "Vision", "Local OCR and compiler-error extraction from screen regions.", "ultron", "planned", "privacy", "python", True, "MSS + Tesseract", ""),
+    ("gesture-control", "Project Minority gestures", "Vision", "Opt-in camera hand tracking for wake, media, volume, and lock gestures.", "ultron", "planned", "privacy", "python", True, "OpenCV + camera", "Local processing and a visible recording indicator are mandatory."),
+    ("system-monitor", "System monitor", "Workstation", "Local CPU, memory, disk, battery, process, and active-window telemetry.", "shared", "partial", "privacy", "python", False, "psutil", "Active-window context is opt-in and never sent by default."),
+    ("chronos", "Project Chronos proactive engine", "Workstation", "Opt-in local context watchdog, fatigue signals, and performance suggestions.", "ultron", "planned", "privacy", "python", True, "psutil + window context", "No automatic power-plan or memory-cleaning changes without approval."),
+    ("proactive-monitor", "Background proactive monitor", "Workstation", "User-created local watches and notifications.", "ultron", "planned", "privacy", "python", True, "", ""),
+    ("process-manager", "Process manager", "Workstation", "Inspect processes and approve termination by exact PID.", "ultron", "planned", "high", "python", True, "psutil", ""),
+    ("system-utility", "System utility", "Workstation", "Approved lock, sleep, battery, network, and power actions.", "ultron", "planned", "high", "python", True, "OS", ""),
+    ("system-command", "System command", "Workstation", "Approved terminal command execution with output capture.", "ultron", "planned", "high", "python", True, "OS shell", "Disabled by default; no general shell tool exists in the agent registry."),
+    ("computer-settings", "Computer settings", "Workstation", "Approved volume, brightness, Wi-Fi, and display changes.", "ultron", "planned", "high", "python", True, "OS", ""),
+    ("open-app", "Application launcher", "Workstation", "Fixed-alias application launching without arbitrary command lines.", "shared", "partial", "medium", "python", True, "OS", "Alias allowlist; Windows validation required."),
+    ("media-controller", "Media controller", "Workstation", "Play, pause, next, previous, stop, and volume controls.", "ultron", "planned", "medium", "python", True, "OS media", ""),
+    ("war-room", "War Room multi-monitor", "Workstation", "Display mapping and approved window positioning across monitors.", "ultron", "planned", "medium", "python", True, "Windows", ""),
+    ("desktop-control", "Desktop organization", "Workstation", "Approved file organization, window placement, minimization, and cleanup.", "ultron", "planned", "high", "python", True, "OS", ""),
+    ("workspace-matrix", "Workspace Matrix presets", "Workstation", "Approved coding/gaming/study/chill app, audio, and lighting presets.", "ultron", "planned", "medium", "python", True, "OS + integrations", ""),
+    ("file-controller", "File controller", "Files", "Workspace-confined read/list with planned approved move/copy/rename/delete and undo.", "shared", "partial", "high", "core", True, "", "Current release is read/list only; no arbitrary file-write or delete tool."),
+    ("file-processor", "Document processor", "Files", "Local PDF, Word, PowerPoint, spreadsheet, and text extraction.", "ultron", "planned", "privacy", "python", False, "Document parsers", ""),
+    ("clipboard-control", "Clipboard control", "Files", "Explicit clipboard inspect, replace, paste, and clear actions.", "ultron", "planned", "privacy", "python", True, "Clipboard", ""),
+    ("purge-protocol", "Purge Protocol", "Files", "Previewed cache/temp cleanup with recoverable deletion and approval.", "ultron", "planned", "high", "python", True, "OS", ""),
+    ("undo", "Undo stack", "Files", "Reversible file and setting actions with an inspectable history.", "ultron", "planned", "medium", "core", False, "", ""),
+    ("web-search", "Grounded web search", "Web", "DuckDuckGo titles, links, and snippets without a search API key.", "shared", "ready", "low", "core", False, "Network", "Snippets are treated as untrusted data."),
+    ("browser-control", "Browser control", "Web", "Playwright tabs, clicks, input, scrolling, and extraction.", "ultron", "planned", "high", "python", True, "Playwright", ""),
+    ("web-autopilot", "Web Autopilot", "Web", "Approved multi-step browsing, purchasing preparation, and extraction.", "ultron", "planned", "high", "python", True, "Playwright", "Payment, posting, and submission always require explicit approval."),
+    ("bounty-hunter", "Bounty Hunter price watch", "Web", "Product price and availability monitoring with user-created watches.", "ultron", "planned", "medium", "integration", False, "Network", ""),
+    ("flight-finder", "Flight finder", "Web", "Flight research and fare comparison through explicitly selected sources.", "ultron", "planned", "medium", "integration", False, "Network", "No booking or payment without approval."),
+    ("weather-report", "Weather report", "Web", "Keyless Open-Meteo geocoding and forecast with explicit location requests.", "openultron", "ready", "low", "integration", False, "Network", "Current conditions and three-day forecast tested; location is sent only on explicit use."),
+    ("cloud-watchtower", "Cloud Watchtower", "Web", "User-configured HTTP endpoint and service uptime checks.", "ultron", "planned", "medium", "integration", False, "Network", "Private-address access must be blocked by default."),
+    ("quick-timer", "Quick timer", "Productivity", "Persistent local countdowns and due notifications.", "ultron", "partial", "low", "python", False, "", "Persistent scheduler exists; native Windows toast delivery still needs validation."),
+    ("reminder", "Reminders", "Productivity", "Persistent local reminders with due-event delivery and cancellation.", "openultron", "partial", "low", "python", False, "", "Persistent scheduler exists; native Windows toast delivery still needs validation."),
+    ("morning-brief", "Morning brief", "Productivity", "User-approved calendar, weather, reminder, and news digest.", "openultron", "planned", "privacy", "integration", False, "Integrations", ""),
+    ("google-calendar", "Google Calendar", "Integrations", "OAuth calendar reading and approved event creation.", "openultron", "planned", "privacy", "integration", True, "Google OAuth", ""),
+    ("gmail", "Gmail read & draft", "Integrations", "OAuth mail search/read and draft creation; sending requires separate approval.", "openultron", "planned", "privacy", "integration", True, "Google OAuth", ""),
+    ("telegram", "Telegram bridge", "Integrations", "Approved text/voice companion messages through a user-owned bot.", "openultron", "planned", "high", "integration", True, "Telegram bot token", ""),
+    ("send-message", "Messaging bridge", "Integrations", "Approved WhatsApp/Telegram message composition and sending.", "ultron", "planned", "high", "integration", True, "Messaging integration", ""),
+    ("phone-link", "Phone link", "Integrations", "Optional companion pairing with explicit scope and revocation.", "openultron", "planned", "privacy", "integration", True, "Companion app", ""),
+    ("omni-telepathy", "Omni Telepathy phone bridge", "Integrations", "Approved clipboard, camera, and device telemetry sharing.", "ultron", "planned", "privacy", "integration", True, "Android bridge", ""),
+    ("android-bridge", "Android ADB bridge", "Integrations", "User-approved ADB device information and scoped device actions.", "ultron", "planned", "high", "integration", True, "ADB", ""),
+    ("iot-overlord", "Project Genesis IoT", "Integrations", "User-configured Home Assistant lighting and room presets.", "ultron", "planned", "high", "integration", True, "Home Assistant", "URL/token storage and command approval are required."),
+    ("meeting-scribe", "Meeting Scribe", "Privacy", "Explicitly started local recording, transcription, and debriefs.", "ultron", "planned", "privacy", "python", True, "Audio + Whisper", "Never starts background recording implicitly."),
+    ("sentry-protocol", "Sentry Protocol", "Privacy", "Opt-in local camera/motion monitoring with visible state and alerts.", "ultron", "planned", "privacy", "python", True, "Camera", "High-privacy module; disabled and unimplemented by default."),
+    ("biometric-sentinel", "Biometric Sentinel", "Privacy", "Explicit face enrollment and local verification for owner lock.", "ultron", "planned", "privacy", "python", True, "Camera + biometric model", "Biometric templates require separate consent and protection."),
+    ("network-auditor", "Network auditor", "Security", "Local listening-port, connection, DNS, and certificate hygiene reports.", "ultron", "planned", "medium", "python", True, "psutil + network", ""),
+    ("network-scanner", "Network scanner", "Security", "Explicitly scoped owner-network discovery and port checks.", "ultron", "planned", "high", "python", True, "Network", "Requires network ownership attestation and strict target limits."),
+    ("airspace-sentinel", "Airspace Sentinel", "Security", "Opt-in nearby BLE/Wi-Fi peripheral inventory.", "ultron", "planned", "privacy", "python", True, "BLE + Wi-Fi", ""),
+    ("game-updater", "Game updater companion", "Workstation", "User-selected game client update and patch-note monitoring.", "ultron", "planned", "medium", "integration", False, "Game client", ""),
+    ("video-player", "HUD video player", "Media", "Local file and direct stream playback inside the desktop interface.", "ultron", "planned", "low", "tauri", False, "Media codecs", ""),
+    ("youtube-video", "YouTube player", "Media", "User-requested playback with resolution and stream handling.", "ultron", "planned", "low", "integration", False, "yt-dlp", "Subject to source terms and codec availability."),
+    ("plugin-loader", "Python plugin loader", "Evolution", "Signed, reviewed native Python modules with explicit permissions.", "ultron", "planned", "high", "python", True, "Signing", "Current hot-load system accepts declarative skills only."),
+    ("data-export", "Local data export", "Core", "JSON export of user data with credentials excluded.", "shared", "ready", "low", "core", False, "", ""),
+]
+
+
+def _feature(row: tuple[str, ...]) -> dict[str, Any]:
+    keys = ("id", "name", "category", "description", "source", "status", "risk", "runtime", "approval_required", "dependency", "notes")
+    feature = dict(zip(keys, row))
+    feature["default_enabled"] = feature["status"] == "ready" and feature["runtime"] == "core" and feature["risk"] == "low"
+    return feature
+
+
+FEATURES = [_feature(row) for row in _RAW]
+FEATURE_MAP = {feature["id"]: feature for feature in FEATURES}

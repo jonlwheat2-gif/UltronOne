@@ -1,0 +1,518 @@
+{
+  "archive_root": "ultron-one/",
+  "capability_counts": {
+    "partial": 14,
+    "planned": 59,
+    "ready": 11,
+    "total": 84
+  },
+  "created_at": "2026-12-18T19:16:09.586544+00:00",
+  "excluded": {
+    "directories": [
+      ".arena",
+      ".cache",
+      ".git",
+      ".mypy_cache",
+      ".next",
+      ".pytest_cache",
+      ".ruff_cache",
+      ".svelte-kit",
+      ".turbo",
+      ".venv",
+      ".vite",
+      "__pycache__",
+      "binaries",
+      "build",
+      "coverage",
+      "data",
+      "dist",
+      "gen",
+      "node_modules",
+      "target"
+    ],
+    "files": [
+      ".DS_Store",
+      ".env",
+      ".env.development",
+      ".env.local",
+      ".env.production",
+      ".git-credentials",
+      ".master.key",
+      ".netrc",
+      ".npmrc",
+      "Thumbs.db",
+      "credentials.json",
+      "id_ed25519",
+      "id_rsa",
+      "service-account.json",
+      "token.json"
+    ],
+    "suffixes": [
+      ".db",
+      ".db-shm",
+      ".db-wal",
+      ".dll",
+      ".dylib",
+      ".exe",
+      ".key",
+      ".log",
+      ".msi",
+      ".p12",
+      ".pem",
+      ".pfx",
+      ".pyc",
+      ".pyo",
+      ".so",
+      ".sqlite",
+      ".sqlite3",
+      ".swp",
+      ".tmp"
+    ],
+    "workspace": "Only workspace/README.md and workspace/.gitkeep are included."
+  },
+  "files": [
+    {
+      "bytes": 706,
+      "path": ".env.example",
+      "sha256": "f5c554804f1b1fb8183a21501afb34fa9a68021be4e5dbe1069d759e55212764"
+    },
+    {
+      "bytes": 442,
+      "path": ".gitignore",
+      "sha256": "1175141b185c2037bcc9072ee62b99ab32b452234b9552b079072d3831da2d90"
+    },
+    {
+      "bytes": 4158,
+      "path": "README.md",
+      "sha256": "2aad3f44fb9a1c2679dc256eb8e60a08f4601066996ac1e1171c639c54e2ac53"
+    },
+    {
+      "bytes": 1302,
+      "path": "THIRD_PARTY_NOTICES.md",
+      "sha256": "9dcbb7c1c39d0cbb19dc84e0ff484db0a53df525725c2f73ccbfa1acbce5e547"
+    },
+    {
+      "bytes": 83,
+      "path": "desktop-requirements-windows.txt",
+      "sha256": "41e0822f35a3347405fc857abddc1bafa4d24c4863d45d545ff0e99575e2bc4b"
+    },
+    {
+      "bytes": 7298,
+      "path": "package-lock.json",
+      "sha256": "5a9a7ecd7425916cba0157b5416783de44cff3bd4ab0f2cbb1416100d77b8cae"
+    },
+    {
+      "bytes": 653,
+      "path": "package.json",
+      "sha256": "f93597144cd118c931c0454ba769fd8a4cc43c06b3cfa56f4f86eaa632de085e"
+    },
+    {
+      "bytes": 73,
+      "path": "pytest.ini",
+      "sha256": "3e2e1ef3678452eeb6f1bb74db0b218796ef65164526ee83cfe40e775f688b29"
+    },
+    {
+      "bytes": 631,
+      "path": "requirements-desktop.txt",
+      "sha256": "a73bf20fd4283f6b4d391007836d13f0386b6a4ef42e56369990ae926d93a92a"
+    },
+    {
+      "bytes": 58,
+      "path": "requirements-dev.txt",
+      "sha256": "325f86f7fb7f1f5a4a0b487f7c20e9f431d9e6dd3674b22048eacf474166936f"
+    },
+    {
+      "bytes": 158,
+      "path": "requirements.txt",
+      "sha256": "a722a07fbb92762e02fe06bb99fc7112a9d8c1315751893c90f2fa2a2834f111"
+    },
+    {
+      "bytes": 1014,
+      "path": "runtime_entry.py",
+      "sha256": "b34de2173b3887a3e61163d69df61aedf6d0e5315a65f53e1e61141c659b3c8c"
+    },
+    {
+      "bytes": 2218,
+      "path": ".github/workflows/windows-desktop.yml",
+      "sha256": "a4ea14e230dabd763ec0073f1824e2c85cc109c10e11c58fc269460564ddcf46"
+    },
+    {
+      "bytes": 94,
+      "path": "backend/__init__.py",
+      "sha256": "306f0dc280b344f8bdd4b2de2869618e1aa0d2caff6ab7e1130d2a18dd0cb956"
+    },
+    {
+      "bytes": 180,
+      "path": "backend/__main__.py",
+      "sha256": "49380ec10a5c69f57ba414f0cf461bca5f62f2083ddda8e1f50fe8da27308cbb"
+    },
+    {
+      "bytes": 29679,
+      "path": "backend/agent.py",
+      "sha256": "ad45df1960349dd75d80a24bb5f39259713ed0b8b5cdaec28a8779aec2c88e00"
+    },
+    {
+      "bytes": 1494,
+      "path": "backend/config.py",
+      "sha256": "e15093b0980a94ed9ad5461f471ef4a627b2c12670a402eaf904b4b3f71870f3"
+    },
+    {
+      "bytes": 7065,
+      "path": "backend/database.py",
+      "sha256": "59acbd8f0e39f9816aa7aba3239205485f4c8432f16ba343e21dd4121b99ca8d"
+    },
+    {
+      "bytes": 6468,
+      "path": "backend/evolution.py",
+      "sha256": "d21c0348e6ecb74a961b9b9b4619bfd95a4e9115db5a209915b5128591f8c8ea"
+    },
+    {
+      "bytes": 33147,
+      "path": "backend/main.py",
+      "sha256": "ac96e85932a027ce8b2a8dd629f958add4e155843d1e0f3fb83ce038c1879d08"
+    },
+    {
+      "bytes": 8751,
+      "path": "backend/memory.py",
+      "sha256": "d8bff21923b3feaaa808d95c6eaff77f5bc62eb3a8aeaef31e3593d04cd2bcc3"
+    },
+    {
+      "bytes": 2164,
+      "path": "backend/security.py",
+      "sha256": "0e982f68187f2f0386b5a76e2b6bfe1fec24d78b54a0e4ef685e393b5a5b64de"
+    },
+    {
+      "bytes": 21614,
+      "path": "backend/tools.py",
+      "sha256": "bfceb95068ea6f80483fdbf39486e2251cf16ed4cdc1a9ba07c1ce90bf5ef5de"
+    },
+    {
+      "bytes": 68,
+      "path": "backend/desktop/__init__.py",
+      "sha256": "289b7926ab20f9f42e8565e54a1e2f637b2e9bddc3a255b393bc5a63db2625d7"
+    },
+    {
+      "bytes": 19125,
+      "path": "backend/desktop/catalog.py",
+      "sha256": "e139e28c5b9ec600b0a5f84276ebe2885dec7dded7ff92e99bb037b6e20950ab"
+    },
+    {
+      "bytes": 3181,
+      "path": "backend/desktop/reminders.py",
+      "sha256": "d8548b66419bf80ab40d77b766d8e8fa1a0c1b74009e57586055137be6dc7d72"
+    },
+    {
+      "bytes": 5457,
+      "path": "backend/desktop/service.py",
+      "sha256": "d695faa5f70fdded3749c9cfe258849f651ef7e792e7fc242bd5856f807dae2d"
+    },
+    {
+      "bytes": 4904,
+      "path": "backend/desktop/system.py",
+      "sha256": "7ed4e189a06c0e56dab41bbb3eefd22490ac29e8b7a963b8aa1b18d7edc68990"
+    },
+    {
+      "bytes": 3423,
+      "path": "backend/desktop/weather.py",
+      "sha256": "fa29c187e5492e3df016289754196e320b41869417f052ca8decba61bc29e2d7"
+    },
+    {
+      "bytes": 376,
+      "path": "backend/providers/__init__.py",
+      "sha256": "e11ab7f112059864b7d5c7fa6eb6c24005f4ef942f5a4e23b643bc98e47709d5"
+    },
+    {
+      "bytes": 3968,
+      "path": "backend/providers/anthropic.py",
+      "sha256": "e1565d405d98779613db1bce824846bea38e7cad332534dce9eb5d4587bf1263"
+    },
+    {
+      "bytes": 4089,
+      "path": "backend/providers/base.py",
+      "sha256": "053bc71a77618798cfec78465331cadc18002d040b9b667d28d8ba39437d91eb"
+    },
+    {
+      "bytes": 2030,
+      "path": "backend/providers/factory.py",
+      "sha256": "3c8fb1a251301ffeedf451498f785c6ebeb56b8cf5e3926cdd4ba00cf7df7b59"
+    },
+    {
+      "bytes": 5568,
+      "path": "backend/providers/gemini.py",
+      "sha256": "7638028f70ea590ae5cba0cc2ec840e0f0fc89990f3a955be04df54d566c1a94"
+    },
+    {
+      "bytes": 3854,
+      "path": "backend/providers/openai_compatible.py",
+      "sha256": "4d36978c1261724acb304711bf1d11c00d915fc8b9648c446d7b3ab83ba3895c"
+    },
+    {
+      "bytes": 2408,
+      "path": "docs/VALIDATION.md",
+      "sha256": "1a02251e3c07ddb931b2252f7af954f5e4af501ab20523345983589ab6cee583"
+    },
+    {
+      "bytes": 438,
+      "path": "frontend/hud.html",
+      "sha256": "178e826f4574f2f6af68c1e6623199e443e779d496f51335c5f4aedbc41a47ed"
+    },
+    {
+      "bytes": 907,
+      "path": "frontend/index.html",
+      "sha256": "b7f5a28f8783f03bcad66a65d4521abdd38f20a245cc1f4017ae4ad0abb94ed6"
+    },
+    {
+      "bytes": 120488,
+      "path": "frontend/package-lock.json",
+      "sha256": "b24a353b55bf8b1ecaf10fbc35d1e1f3d338aa7ba80cb8518902bc98086f3420"
+    },
+    {
+      "bytes": 652,
+      "path": "frontend/package.json",
+      "sha256": "a14023ead08031a267d2a7e69d9057e8bb63307b6963b55c7382319c43600d35"
+    },
+    {
+      "bytes": 608,
+      "path": "frontend/tsconfig.json",
+      "sha256": "d3370f2c885908cdcd362c2ffc51a87aa4660cdfc22b529e3fa7551dd552c248"
+    },
+    {
+      "bytes": 989,
+      "path": "frontend/vite.config.ts",
+      "sha256": "7f5adab04b0bfab993e47ff2032bba08328d108477dce9d62fe3535bc22ad7f4"
+    },
+    {
+      "bytes": 25996,
+      "path": "frontend/src/App.tsx",
+      "sha256": "0d77ebb962fef94d4b5e4d01d7b200c6d8645159f98a902214eddad6597e169d"
+    },
+    {
+      "bytes": 6847,
+      "path": "frontend/src/api.ts",
+      "sha256": "5bde52a06be6dca5857f6d91cd8bb184a2298dab9b08df8561eab0d830cf7427"
+    },
+    {
+      "bytes": 157,
+      "path": "frontend/src/main.tsx",
+      "sha256": "b906b7db5c04d2ad705211b1a7b29c399830177c1cae17f0adbad04d7d2b3953"
+    },
+    {
+      "bytes": 382,
+      "path": "frontend/src/native.ts",
+      "sha256": "9a02276bf63d4762210b30099f83e6a146bc62e46704b46cbceef0d61de7f55e"
+    },
+    {
+      "bytes": 68908,
+      "path": "frontend/src/styles.css",
+      "sha256": "509eaed223f535989ac1bc1aa4048de6a47a38395f061b74f25f2c72af6207a7"
+    },
+    {
+      "bytes": 3699,
+      "path": "frontend/src/types.ts",
+      "sha256": "4685e5494074ecce37e70bdc45f1b4027965e69e1ae9f2cbf99ee8bad2bc45b8"
+    },
+    {
+      "bytes": 6486,
+      "path": "frontend/src/components/CoreOrb.tsx",
+      "sha256": "ee4f8a465004c68ece7792af7342bd39b79293ff39dc9cd3664837c2c1d89b7d"
+    },
+    {
+      "bytes": 421,
+      "path": "frontend/src/components/Markdown.tsx",
+      "sha256": "ca80b1ec29c61159c4dcb9d29b290f462ad905422fd353e6ba41b3d9bfd41e10"
+    },
+    {
+      "bytes": 1206,
+      "path": "frontend/src/components/Modal.tsx",
+      "sha256": "8981dda01321be1c0a4269d9daad62362bb077c35fe2c7231df2dc5c12b5486d"
+    },
+    {
+      "bytes": 11565,
+      "path": "frontend/src/pages/ChatPage.tsx",
+      "sha256": "fe83d7145699ff389e8f45046e07f27ab4c05c25da1c84c137d75fbec5ec7be2"
+    },
+    {
+      "bytes": 21470,
+      "path": "frontend/src/pages/DesktopPage.tsx",
+      "sha256": "6f5852dd4ac0342d5f313c1d0ec9774f65aac383be231d4748396c47e7bcf61f"
+    },
+    {
+      "bytes": 12833,
+      "path": "frontend/src/pages/EvolutionPage.tsx",
+      "sha256": "c3511aa06a2c86e3392983cbaab5e253eb03c68e567e003079021060ff0e96bd"
+    },
+    {
+      "bytes": 2592,
+      "path": "frontend/src/pages/HudPage.tsx",
+      "sha256": "f38542935bed28ba68de791d869abe8d518b4c7c2f32bff707861232b58b4fd6"
+    },
+    {
+      "bytes": 10997,
+      "path": "frontend/src/pages/MemoryPage.tsx",
+      "sha256": "60f2a9c72276bba07a86f7094fc29bd848019b6404142fb2f444d2a141f26b8f"
+    },
+    {
+      "bytes": 14473,
+      "path": "frontend/src/pages/ProvidersPage.tsx",
+      "sha256": "51e73ddaaa4870214de90940b91228f763053cb0b8a33f7dc3b679f90ac2483d"
+    },
+    {
+      "bytes": 6711,
+      "path": "frontend/src/pages/SettingsPage.tsx",
+      "sha256": "ba643f1b2ee6006a1df8982eab98e93c79146370f2e2a8f45061c49af2841f99"
+    },
+    {
+      "bytes": 5481,
+      "path": "scripts/build_sidecar.py",
+      "sha256": "adf9ae1d3e28220360099266d1511072d99bd92f8ea979e1920f49901114d2ba"
+    },
+    {
+      "bytes": 2031,
+      "path": "scripts/dev.mjs",
+      "sha256": "23317ef2e54f0caf7c9a932aed51b896e7012a67804e6993a20b1589666ba5a7"
+    },
+    {
+      "bytes": 3120,
+      "path": "scripts/generate_icons.py",
+      "sha256": "36de80170598b4cd0b4b3ea1973d78fc589fccdc4449f3a280ec64977e0e33cd"
+    },
+    {
+      "bytes": 5470,
+      "path": "scripts/package_source.py",
+      "sha256": "942a9fd105ac67e2e0d83d46532c611da88463b39802665376ab177a66aa21bc"
+    },
+    {
+      "bytes": 729,
+      "path": "scripts/python.mjs",
+      "sha256": "5c8a55fc730054f1357bb5db46e5bfa4f68659d40e8d0f519851b88945b7cdb1"
+    },
+    {
+      "bytes": 137055,
+      "path": "src-tauri/Cargo.lock",
+      "sha256": "83b0916ef8a5f72f02e678ba1ac04c9da3e2d737e7b983dc68f2ad7b6e924d1f"
+    },
+    {
+      "bytes": 1053,
+      "path": "src-tauri/Cargo.toml",
+      "sha256": "9640ac7bdd6fdbbc89beb12e9caf032afa329e312e22e5131c7f456bab07dd11"
+    },
+    {
+      "bytes": 447,
+      "path": "src-tauri/build.rs",
+      "sha256": "a80c18e4899e10fab7ef6aff4f71b127a74af01b557b67c03f5d96a0622c02d0"
+    },
+    {
+      "bytes": 2251,
+      "path": "src-tauri/tauri.conf.json",
+      "sha256": "f31e79a57aad79de335e01f11815dfdb2ba54596827daf1317629f2ad51c4f2c"
+    },
+    {
+      "bytes": 245,
+      "path": "src-tauri/capabilities/hud.json",
+      "sha256": "8572acb1fd6385b4438cb17544707497cad88428b38544ddb062975a38839b54"
+    },
+    {
+      "bytes": 260,
+      "path": "src-tauri/capabilities/main.json",
+      "sha256": "99b0efea63783e56679ad232acef546948a253e43645e775b23229f8d8a08866"
+    },
+    {
+      "bytes": 1882,
+      "path": "src-tauri/icons/128x128.png",
+      "sha256": "c034f8bd9f644224276114712eade654a4889107c61b8279cb8f80398bb6ef09"
+    },
+    {
+      "bytes": 4713,
+      "path": "src-tauri/icons/128x128@2x.png",
+      "sha256": "ddfa60e249fb1d2d3664d6750a4eaaef309aaf4241060f02f6c2732133096c3b"
+    },
+    {
+      "bytes": 442,
+      "path": "src-tauri/icons/32x32.png",
+      "sha256": "2f700a00fc2293909a298550fcd92ef7febf71b319d367fb5364c0deda46be7c"
+    },
+    {
+      "bytes": 6037,
+      "path": "src-tauri/icons/icon.ico",
+      "sha256": "30cf3fb0cad3d1722accae2e60fe665f6347ca40b317c6beadee3800ab379197"
+    },
+    {
+      "bytes": 26593,
+      "path": "src-tauri/icons/icon.png",
+      "sha256": "9fd24583429d6938f6db34584b1b7a803a9b5d1ca0d3cd2bfa18c8fb528ba585"
+    },
+    {
+      "bytes": 397,
+      "path": "src-tauri/icons/icon.svg",
+      "sha256": "1940f819852524ac9db6fb3d1e273ed24f8cf9e3dac4ba4c2d9bef6f57b86fd2"
+    },
+    {
+      "bytes": 212,
+      "path": "src-tauri/permissions/hud.toml",
+      "sha256": "1cbc71cbdc5a7fe41de0e72035964cb8dc5c3d05800027882353089d62f600db"
+    },
+    {
+      "bytes": 313,
+      "path": "src-tauri/permissions/main.toml",
+      "sha256": "7511a6ce2b050d84ae431b7bd134e14605d25c70c7d9add57a5a3a0c9b270b36"
+    },
+    {
+      "bytes": 2621,
+      "path": "src-tauri/src/lib.rs",
+      "sha256": "63c5bd16dc16e64134319add2b83e0ad9dbb1f6f3fc1d564599c28d53463dde7"
+    },
+    {
+      "bytes": 117,
+      "path": "src-tauri/src/main.rs",
+      "sha256": "7758dbcfa51d9690c692f790dfb5b54ac979db41bd6566d70739664c9f50da61"
+    },
+    {
+      "bytes": 12791,
+      "path": "src-tauri/src/runtime.rs",
+      "sha256": "53ee6e91f3618e00cd7d9a96d130f19c733e02d96c031b676fb4e5fed0955282"
+    },
+    {
+      "bytes": 6518,
+      "path": "src-tauri/src/windows.rs",
+      "sha256": "eebceb39ae78c25a86d45a615e0447064e2eb7145db5dfd564c6330986054165"
+    },
+    {
+      "bytes": 1273,
+      "path": "tests/conftest.py",
+      "sha256": "6a28afb8f14bbbb776e78d2ba7903bc642443e5c856a43c1a1fc7e267bc7f429"
+    },
+    {
+      "bytes": 4767,
+      "path": "tests/test_desktop.py",
+      "sha256": "de764f9a687b040b8f788974824623b75335be6ea60527c5475e17c8d90f9055"
+    },
+    {
+      "bytes": 2927,
+      "path": "tests/test_memory_and_demo.py",
+      "sha256": "50197eb0a475d1c2347bd6a12c71d70ea11b1ade8cc46271f521777520e86cd8"
+    },
+    {
+      "bytes": 5667,
+      "path": "tests/test_providers.py",
+      "sha256": "5afaf2e749389368b440c32e80e6fbeea52ba5138d149cde4e30a5a1a83d7304"
+    },
+    {
+      "bytes": 1680,
+      "path": "tests/test_security.py",
+      "sha256": "aab29fa89c5bc68a2f1d80395539e5702109baf9f43c78a90e7ea127fe241c20"
+    },
+    {
+      "bytes": 0,
+      "path": "workspace/.gitkeep",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 232,
+      "path": "workspace/README.md",
+      "sha256": "242f31daf83ba1f3259c338f183c3e65bfe3e767b7bfbd1fd26053757910c772"
+    }
+  ],
+  "product": "ULTRON ONE",
+  "source_file_count": 88,
+  "validation": "See docs/VALIDATION.md; native Windows build and hardware validation are incomplete."
+}

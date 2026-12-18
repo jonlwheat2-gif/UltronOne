@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
+import {
+  Activity,
+  Bell,
+  Bot,
+  Brain,
+  CheckCircle2,
+  KeyRound,
+  Menu,
+  MessageSquare,
+  Monitor,
+  Plus,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wifi,
+  WifiOff,
+  Wrench,
+  X,
+} from 'lucide-react'
+import { api, getApiToken, prepareApi, webSocketUrl } from './api'
+import CoreOrb from './components/CoreOrb'
+import { isNativeShell, nativeInvoke } from './native'
+import ChatPage from './pages/ChatPage'
+import DesktopPage from './pages/DesktopPage'
+import EvolutionPage from './pages/EvolutionPage'
+import HudPage from './pages/HudPage'
+import MemoryPage from './pages/MemoryPage'
+import ProvidersPage from './pages/ProvidersPage'
+import SettingsPage from './pages/SettingsPage'
+import type {
+  ActivityEvent,
+  ConnectionState,
+  CoreState,
+  Message,
+  Page,
+  Provider,
+  Session,
+  Settings,
+  Stats,
+  WSEvent,
+} from './types'
+
+const emptySettings: Settings = {
+  active_provider: 'demo', assistant_name: 'Ultron', user_name: 'User',
+  persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
+  auto_memory: false, memory_retrieval: true, self_evolution: true,
+  proactive_suggestions: false, voice_replies: false,
+}
+
+const emptyStats: Stats = {
+  memory: { memories: 0, connections: 0, latest: null },
+  proposals: { pending: 0, active: 0, rejected: 0, archived: 0 },
+  capabilities: 0, sessions: 0, runs: {}, active_provider: 'demo',
+}
+
+const navigation: Array<{ id: Page; label: string; icon: typeof MessageSquare; hint: string }> = [
+  { id: 'chat', label: 'Command', icon: MessageSquare, hint: 'Agent channel' },
+  { id: 'desktop', label: 'Desktop', icon: Monitor, hint: 'Native modules' },
+  { id: 'memory', label: 'Memory', icon: Brain, hint: 'Cerebro graph' },
+  { id: 'evolution', label: 'Evolution', icon: Sparkles, hint: 'Review gate' },
+  { id: 'providers', label: 'Providers', icon: KeyRound, hint: 'BYOK vault' },
+]
+
+const pageTitles: Record<Page, { eyebrow: string; title: string }> = {
+  chat: { eyebrow: 'AGENT RUNTIME', title: 'Command center' },
+  desktop: { eyebrow: 'NATIVE MODULES', title: 'Windows desktop' },
+  memory: { eyebrow: 'LOCAL KNOWLEDGE', title: 'Cerebro memory' },
+  evolution: { eyebrow: 'SUPERVISED LEARNING', title: 'Evolution gate' },
+  providers: { eyebrow: 'BRING YOUR OWN KEY', title: 'Provider vault' },
+  settings: { eyebrow: 'PERSONAL SYSTEM', title: 'Settings' },
+}
+
+function BrandMark() {
+  return <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 3" /><circle cx="20" cy="20" r="9" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="20" cy="20" r="3.5" fill="currentColor" /><path d="M20 1v7M20 32v7M1 20h7M32 20h7" stroke="currentColor" strokeWidth="1.5" /></svg>
+}
+
+function CoreRail({ state, running, connection, provider, stats, activities, onNavigate }: {
+  state: CoreState
+  running: boolean
+  connection: ConnectionState
+  provider?: Provider
+  stats: Stats
+  activities: ActivityEvent[]
+  onNavigate: (page: Page) => void
+}) {
+  const stateLabel = { idle: 'Core idle', thinking: 'Reasoning', acting: 'Executing', responding: 'Responding' }[state]
+  return (
+    <aside className="core-rail">
+      <div className="core-rail__header"><span className="eyebrow">LIVE CORE</span><span className={`connection-label connection-label--${connection}`}>{connection === 'online' ? <Wifi size={12} /> : <WifiOff size={12} />}{connection}</span></div>
+      <CoreOrb state={state} energy={running ? 0.92 : 0.28} />
+      <div className="core-state"><span className={`status-dot status-dot--${state === 'acting' ? 'warning' : state === 'responding' ? 'cyan' : 'ok'}`} /><div><strong>{stateLabel}</strong><span>{running ? 'Live agent run in progress' : 'Ready for your directive'}</span></div></div>
+      <button className="core-provider" onClick={() => onNavigate('providers')}><span>ACTIVE INTELLIGENCE</span><strong>{provider?.demo ? 'Local demo runtime' : provider?.name || 'No provider'}</strong><small>{provider?.model || 'Deterministic · no network'}</small></button>
+      <div className="core-vitals"><div><strong>{stats.memory.memories}</strong><span>Memories</span></div><div><strong>{stats.capabilities}</strong><span>Tools</span></div><div><strong>{stats.proposals.pending}</strong><span>Review</span></div></div>
+      <div className="activity-heading"><span className="eyebrow">ACTIVITY STREAM</span><Activity size={13} /></div>
+      <div className="activity-list">
+        {activities.length === 0 ? <div className="activity-empty"><span className="activity-empty__line" /><p>No runtime events yet.<br />Tool work will appear here.</p></div> : activities.slice(0, 7).map((event) => {
+          const Icon = event.type.includes('memory') ? Brain : event.type.includes('proposal') ? Sparkles : event.type.includes('reminder') ? Bell : event.type.includes('tool') ? Wrench : CheckCircle2
+          return <div className="activity-item" key={event.id}><div className="activity-item__icon"><Icon size={12} /></div><div><strong>{event.title}</strong><span>{event.detail || event.type.replaceAll('_', ' ')}</span><time>{new Date(event.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time></div></div>
+        })}
+      </div>
+      <button className="core-safety" onClick={() => onNavigate('evolution')}><ShieldCheck size={17} /><div><strong>Supervised evolution</strong><span>{stats.proposals.pending ? `${stats.proposals.pending} proposal${stats.proposals.pending === 1 ? '' : 's'} awaiting you` : 'Approval gate is on'}</span></div><span>↗</span></button>
+      <div className="core-rail__footer"><span>ULTRON ONE · 0.1.0</span><span>LOCAL FIRST</span></div>
+    </aside>
+  )
+}
+
+export default function App() {
+  const hudMode = new URLSearchParams(window.location.search).get('mode') === 'hud' || window.location.pathname.endsWith('/hud.html')
+  const [page, setPage] = useState<Page>('chat')
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [activeSessionId, setActiveSessionId] = useState(() => localStorage.getItem('ultron-one-session') || '')
+  const [messages, setMessages] = useState<Message[]>([])
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [settings, setSettings] = useState<Settings>(emptySettings)
+  const [stats, setStats] = useState<Stats>(emptyStats)
+  const [activities, setActivities] = useState<ActivityEvent[]>([])
+  const [connection, setConnection] = useState<ConnectionState>('connecting')
+  const [coreState, setCoreState] = useState<CoreState>('idle')
+  const [running, setRunning] = useState(false)
+  const [activeRun, setActiveRun] = useState<string | null>(null)
+  const [streaming, setStreaming] = useState<{ content: string; runId: string } | null>(null)
+  const [dataVersion, setDataVersion] = useState(0)
+  const [prefill, setPrefill] = useState('')
+  const [mobileNav, setMobileNav] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [fatalError, setFatalError] = useState('')
+  const [toast, setToast] = useState<{ id: number; message: string; kind: 'success' | 'error' } | null>(null)
+  const wsRef = useRef<WebSocket | null>(null)
+  const activeSessionRef = useRef(activeSessionId)
+  const handlerRef = useRef<(event: WSEvent) => void>(() => undefined)
+  activeSessionRef.current = activeSessionId
+
+  const notify = useCallback((message: string, kind: 'success' | 'error' = 'success') => {
+    setToast({ id: Date.now(), message, kind })
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return
+    const timeout = window.setTimeout(() => setToast(null), 5000)
+    return () => window.clearTimeout(timeout)
+  }, [toast])
+
+  useEffect(() => {
+    if (activeSessionId) localStorage.setItem('ultron-one-session', activeSessionId)
+    else localStorage.removeItem('ultron-one-session')
+  }, [activeSessionId])
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      let items = (await api.sessions()).sessions
+      if (items.length === 0) items = [(await api.createSession()).session]
+      setSessions(items)
+      setActiveSessionId((current) => items.some((item) => item.id === current) ? current : items[0].id)
+      return items
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not load conversations.', 'error')
+      return []
+    }
+  }, [notify])
+
+  const refreshProviders = useCallback(async () => {
+    try {
+      const result = await api.providers()
+      setProviders(result.providers)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not load providers.', 'error')
+    }
+  }, [notify])
+
+  const refreshSettings = useCallback(async () => {
+    try {
+      setSettings((await api.settings()).settings)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not load settings.', 'error')
+    }
+  }, [notify])
+
+  const refreshStats = useCallback(async () => {
+    try {
+      setStats(await api.stats())
+    } catch {
+      // Stats are non-critical; the next event or navigation retries.
+    }
+  }, [])
+
+  const refreshEvents = useCallback(async () => {
+    try {
+      setActivities((await api.events()).events)
+    } catch {
+      // The live socket remains the primary activity source.
+    }
+  }, [])
+
+  const onDataChange = useCallback(() => {
+    setDataVersion((version) => version + 1)
+    void refreshStats()
+  }, [refreshStats])
+
+  useEffect(() => {
+    let mounted = true
+    const initialize = async () => {
+      setLoading(true)
+      setFatalError('')
+      try {
+        await prepareApi()
+        await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents()])
+      } catch (error) {
+        if (mounted) setFatalError(error instanceof Error ? error.message : 'The local runtime could not be started.')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    void initialize()
+    return () => { mounted = false }
+  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents])
+
+  const loadMessages = useCallback(async (sessionId: string) => {
+    try {
+      const result = await api.messages(sessionId)
+      if (activeSessionRef.current === sessionId) setMessages(result.messages)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not load messages.', 'error')
+    }
+  }, [notify])
+
+  useEffect(() => {
+    setMessages([])
+    setStreaming(null)
+    if (activeSessionId) void loadMessages(activeSessionId)
+  }, [activeSessionId, loadMessages])
+
+  const handleEvent = useCallback((event: WSEvent) => {
+    const belongsToActive = !event.session_id || event.session_id === activeSessionRef.current
+    switch (event.type) {
+      case 'connected':
+        setConnection('online')
+        void refreshProviders()
+        void refreshStats()
+        if (activeSessionRef.current) void loadMessages(activeSessionRef.current)
+        setRunning(false)
+        break
+      case 'run_accepted':
+        if (belongsToActive) { setActiveRun(event.run_id); setRunning(true); setCoreState('thinking') }
+        break
+      case 'run_started':
+        if (!belongsToActive) break
+        setRunning(true)
+        setActiveRun(event.run_id)
+        if (event.user_message) {
+          setMessages((current) => {
+            const filtered = current.filter((message) => !message.id.startsWith('temp-'))
+            return [...filtered, event.user_message]
+          })
+        }
+        break
+      case 'state':
+        if (belongsToActive) setCoreState(event.state || 'idle')
+        break
+      case 'message_delta':
+        if (belongsToActive) { setStreaming({ content: event.content || '', runId: event.run_id }); setCoreState('responding') }
+        break
+      case 'message_completed':
+        if (!belongsToActive || !event.message) break
+        setMessages((current) => current.some((message) => message.id === event.message.id) ? current : [...current, event.message])
+        setStreaming(null)
+        break
+      case 'tool_started':
+        if (belongsToActive) setCoreState('acting')
+        break
+      case 'activity':
+        if (event.event) {
+          setActivities((current) => [event.event, ...current.filter((item) => item.id !== event.event.id)].slice(0, 80))
+          window.setTimeout(() => void refreshStats(), 120)
+        }
+        break
+      case 'proposal_created':
+        onDataChange()
+        if (event.run_id) notify(`Proposal drafted: ${event.proposal?.name}. Review required.`)
+        break
+      case 'proposal_reviewed':
+      case 'memory_created':
+      case 'memory_deleted':
+      case 'desktop_changed':
+      case 'reminders_changed':
+        onDataChange()
+        if (event.type === 'memory_created' && event.run_id) notify('Memory saved locally.')
+        break
+      case 'reminder_due': {
+        const reminder = event.reminder
+        notify(`${reminder?.kind === 'timer' ? 'Timer' : 'Reminder'}: ${reminder?.title}`)
+        if (!hudMode && 'Notification' in window && Notification.permission === 'granted') new Notification('ULTRON ONE', { body: reminder?.title })
+        if (!hudMode && isNativeShell()) void nativeInvoke('native_notify', { title: 'ULTRON ONE', body: reminder?.title || 'Reminder due' }).catch(() => undefined)
+        onDataChange()
+        break
+      }
+      case 'run_completed':
+      case 'run_cancelled':
+        if (belongsToActive) { setRunning(false); setActiveRun(null); setCoreState('idle'); setStreaming(null); void refreshSessions(); void refreshStats() }
+        break
+      case 'run_error':
+        if (belongsToActive) { setRunning(false); setActiveRun(null); setCoreState('idle'); setStreaming(null); notify(event.error || 'Agent run failed.', 'error') }
+        break
+      case 'session_updated':
+        void refreshSessions()
+        break
+      case 'providers_changed':
+        void refreshProviders()
+        break
+      case 'settings_changed':
+        if (event.settings) setSettings(event.settings)
+        break
+      case 'error':
+        notify(event.error || 'Runtime error.', 'error')
+        break
+      default:
+        break
+    }
+  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, loadMessages, onDataChange])
+  handlerRef.current = handleEvent
+
+  useEffect(() => {
+    let disposed = false
+    let reconnectTimer: number | undefined
+    const connect = async () => {
+      if (disposed) return
+      setConnection('connecting')
+      try {
+        await prepareApi()
+      } catch {
+        if (!disposed) {
+          setConnection('offline')
+          reconnectTimer = window.setTimeout(() => void connect(), 2500)
+        }
+        return
+      }
+      if (disposed) return
+      const socket = new WebSocket(webSocketUrl())
+      wsRef.current = socket
+      socket.onopen = () => {
+        const token = getApiToken()
+        if (token) socket.send(JSON.stringify({ type: 'auth', token }))
+      }
+      socket.onmessage = (message) => {
+        try { handlerRef.current(JSON.parse(message.data)) } catch { /* Ignore malformed socket events. */ }
+      }
+      socket.onerror = () => setConnection('offline')
+      socket.onclose = () => {
+        if (disposed) return
+        setConnection('offline')
+        wsRef.current = null
+        reconnectTimer = window.setTimeout(() => void connect(), 2500)
+      }
+    }
+    void connect()
+    return () => {
+      disposed = true
+      if (reconnectTimer) window.clearTimeout(reconnectTimer)
+      wsRef.current?.close()
+      wsRef.current = null
+    }
+  }, [])
+
+  const sendMessage = useCallback(async (content: string) => {
+    const sessionId = activeSessionRef.current
+    if (!sessionId) { notify('Create or select a conversation first.', 'error'); return }
+    const temporary: Message = {
+      id: `temp-${Date.now()}`, session_id: sessionId, role: 'user', content,
+      metadata: { pending: true }, created_at: new Date().toISOString(),
+    }
+    setMessages((current) => [...current, temporary])
+    setRunning(true)
+    setCoreState('thinking')
+    setStreaming(null)
+    const socket = wsRef.current
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'message', session_id: sessionId, content, provider_id: settings.active_provider }))
+      return
+    }
+    try {
+      await api.chat(sessionId, content, settings.active_provider)
+      setMessages((current) => current.filter((message) => message.id !== temporary.id))
+      await loadMessages(sessionId)
+    } catch (error) {
+      setMessages((current) => current.filter((message) => message.id !== temporary.id))
+      notify(error instanceof Error ? error.message : 'Message failed.', 'error')
+      await loadMessages(sessionId)
+    } finally {
+      setRunning(false)
+      setActiveRun(null)
+      setCoreState('idle')
+    }
+  }, [settings.active_provider, notify, loadMessages])
+
+  const cancelRun = useCallback(() => {
+    if (activeRun && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel', run_id: activeRun }))
+    } else {
+      notify('No cancellable live run is connected.', 'error')
+    }
+  }, [activeRun, notify])
+
+  const newSession = useCallback(async () => {
+    try {
+      const result = await api.createSession()
+      setActiveSessionId(result.session.id)
+      setMessages([])
+      setPage('chat')
+      setMobileNav(false)
+      await refreshSessions()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not create conversation.', 'error')
+    }
+  }, [notify, refreshSessions])
+
+  const deleteSession = useCallback(async (id: string) => {
+    if (!window.confirm('Delete this conversation and its message history?')) return
+    try {
+      await api.deleteSession(id)
+      if (activeSessionRef.current === id) setActiveSessionId('')
+      await refreshSessions()
+      notify('Conversation deleted.')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not delete conversation.', 'error')
+    }
+  }, [notify, refreshSessions])
+
+  const saveSettings = useCallback(async (values: Partial<Settings>) => {
+    const result = await api.updateSettings(values)
+    setSettings(result.settings)
+    await refreshProviders()
+  }, [refreshProviders])
+
+  const toggleVoice = useCallback(() => {
+    void saveSettings({ voice_replies: !settings.voice_replies }).catch((error) => notify(error.message, 'error'))
+  }, [saveSettings, settings.voice_replies, notify])
+
+  const prefillChat = useCallback((text: string) => {
+    setPrefill(text)
+    setPage('chat')
+  }, [])
+  const consumePrefill = useCallback(() => setPrefill(''), [])
+
+  const openMain = useCallback(() => {
+    void nativeInvoke('show_main').catch((error) => notify(error.message, 'error'))
+  }, [notify])
+  const closeHud = useCallback(() => {
+    void nativeInvoke('toggle_hud').catch((error) => notify(error.message, 'error'))
+  }, [notify])
+
+  useEffect(() => {
+    if (!isNativeShell()) return
+    const subscriptions = [
+      listen('ultron://new-chat', () => void newSession()),
+      listen('ultron://emergency-stop', () => cancelRun()),
+      listen<string>('ultron://native-error', (event) => notify(event.payload, 'error')),
+    ]
+    return () => { subscriptions.forEach((promise) => void promise.then((unlisten) => unlisten())) }
+  }, [newSession, cancelRun, notify])
+
+  const activeSession = sessions.find((session) => session.id === activeSessionId)
+  const activeProvider = providers.find((provider) => provider.id === settings.active_provider) || providers[0]
+  const navigate = useCallback((next: Page) => { setPage(next); setMobileNav(false) }, [])
+
+  if (loading) {
+    return <div className="boot-screen"><div className="boot-screen__brand"><BrandMark /><span>ULTRON <b>ONE</b></span></div><CoreOrb state="thinking" energy={0.65} compact /><div className="eyebrow">INITIALIZING LOCAL RUNTIME</div><p>Bringing memory, tools, and provider vault online…</p></div>
+  }
+
+  if (fatalError) {
+    return <div className="boot-screen"><div className="boot-screen__brand"><BrandMark /><span>ULTRON <b>ONE</b></span></div><WifiOff size={30} color="var(--red)" /><div className="eyebrow">LOCAL RUNTIME UNAVAILABLE</div><h1>The core could not start.</h1><p style={{ maxWidth: 720, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{fatalError}</p><button className="primary-button" onClick={() => window.location.reload()}>Retry runtime</button><small className="muted-copy">No provider key or conversation data was sent to a remote service during startup.</small></div>
+  }
+
+  if (hudMode) {
+    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
+  }
+
+  return (
+    <div className="app-shell">
+      {mobileNav && <button className="sidebar-scrim" onClick={() => setMobileNav(false)} aria-label="Close navigation" />}
+      <aside className={`sidebar ${mobileNav ? 'sidebar--open' : ''}`}>
+        <div className="sidebar__brand"><div className="brand-mark"><BrandMark /></div><div><strong>ULTRON <b>ONE</b></strong><span>PERSONAL AGENT OS</span></div><button className="icon-button sidebar__close" onClick={() => setMobileNav(false)}><X size={17} /></button></div>
+        <button className="new-chat-button" onClick={() => void newSession()}><Plus size={16} /><span>New directive</span><kbd>⌘ K</kbd></button>
+        <nav className="sidebar__nav">{navigation.map(({ id, label, icon: Icon, hint }) => <button key={id} className={page === id ? 'is-active' : ''} onClick={() => navigate(id)}><Icon size={17} /><div><strong>{label}</strong><span>{hint}</span></div>{id === 'evolution' && stats.proposals.pending > 0 && <span className="nav-badge">{stats.proposals.pending}</span>}</button>)}</nav>
+        <div className="sidebar__sessions"><div className="sidebar__section-label"><span>RECENT DIRECTIVES</span><span>{sessions.length}</span></div><div className="session-list">{sessions.slice(0, 10).map((session) => <div key={session.id} className={`session-item ${session.id === activeSessionId ? 'is-active' : ''}`}><button onClick={() => { setActiveSessionId(session.id); navigate('chat') }}><MessageSquare size={13} /><span>{session.title}</span></button><button className="session-item__delete" onClick={() => void deleteSession(session.id)} aria-label={`Delete ${session.title}`}><Trash2 size={12} /></button></div>)}</div></div>
+        <div className="sidebar__bottom"><button className={page === 'settings' ? 'is-active' : ''} onClick={() => navigate('settings')}><SettingsIcon size={17} /><div><strong>Settings</strong><span>Identity & boundaries</span></div></button><div className="sidebar__user"><div className="sidebar__user-avatar">{settings.user_name.slice(0, 1).toUpperCase() || 'U'}</div><div><strong>{settings.user_name}</strong><span>Local owner</span></div><span className="status-dot status-dot--ok" /></div></div>
+      </aside>
+
+      <div className="app-main">
+        <header className="topbar"><div className="topbar__left"><button className="icon-button topbar__menu" onClick={() => setMobileNav(true)}><Menu size={19} /></button><div><span>{pageTitles[page].eyebrow}</span><strong>{pageTitles[page].title}</strong></div></div><div className="topbar__right"><span className={`topbar__connection topbar__connection--${connection}`}>{connection === 'online' ? <Wifi size={13} /> : <WifiOff size={13} />}{connection === 'online' ? 'RUNTIME LINKED' : 'RECONNECTING'}</span><button className="topbar__provider" onClick={() => navigate('providers')}><span className={`status-dot status-dot--${activeProvider?.demo ? 'warning' : 'ok'}`} /><span>{activeProvider?.demo ? 'DEMO RUNTIME' : activeProvider?.name || 'NO PROVIDER'}</span><KeyRound size={13} /></button><div className="topbar__owner">{settings.user_name.slice(0, 1).toUpperCase()}</div></div></header>
+
+        <div className={`content-shell ${page === 'chat' ? 'content-shell--chat' : ''}`}>
+          <main className={`main-panel ${page === 'chat' ? 'main-panel--chat' : ''}`}>
+            {page === 'chat' && <ChatPage session={activeSession} messages={messages} running={running} streaming={streaming} coreState={coreState} connection={connection} provider={activeProvider} settings={settings} prefill={prefill} onPrefillConsumed={consumePrefill} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onNavigateToProviders={() => navigate('providers')} />}
+            {page === 'desktop' && <DesktopPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
+            {page === 'memory' && <MemoryPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
+            {page === 'evolution' && <EvolutionPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} onPrefillChat={prefillChat} />}
+            {page === 'providers' && <ProvidersPage providers={providers} activeId={settings.active_provider} onChanged={refreshProviders} notify={notify} />}
+            {page === 'settings' && <SettingsPage settings={settings} onSave={saveSettings} notify={notify} />}
+          </main>
+          {page === 'chat' && <CoreRail state={coreState} running={running} connection={connection} provider={activeProvider} stats={stats} activities={activities} onNavigate={navigate} />}
+        </div>
+      </div>
+      {toast && <div key={toast.id} className={`toast toast--${toast.kind} toast-enter`} role="status">{toast.kind === 'error' ? <WifiOff size={16} /> : <CheckCircle2 size={16} />}<span>{toast.message}</span><button onClick={() => setToast(null)}><X size={14} /></button></div>}
+    </div>
+  )
+}

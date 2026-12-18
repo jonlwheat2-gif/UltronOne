@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from .config import DATA_DIR
+
+
+class CredentialVault:
+    """Encrypt provider keys at rest with a local or environment-supplied key.
+
+    The default local key file protects casual database copies and accidental
+    exposure, but it is not a substitute for OS disk encryption or a secret
+    manager. Set ULTRON_MASTER_KEY for a separate secret store in production.
+    """
+
+    def __init__(self, data_dir: Path = DATA_DIR) -> None:
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._fernet = Fernet(self._load_key())
+
+    def _load_key(self) -> bytes:
+        configured = os.getenv("ULTRON_MASTER_KEY", "").strip()
+        if configured:
+            digest = hashlib.sha256(f"ultron-one:{configured}".encode("utf-8")).digest()
+            return base64.urlsafe_b64encode(digest)
+
+        key_path = self.data_dir / ".master.key"
+        if key_path.exists():
+            key = key_path.read_bytes().strip()
+            try:
+                return base64.urlsafe_b64decode(key)
+            except Exception as exc:
+                raise RuntimeError(f"Invalid credential key in {key_path}") from exc
+
+        key = Fernet.generate_key()
+        key_path.write_bytes(key)
+        try:
+            key_path.chmod(0o600)
+        except OSError:
+            pass
+        return key
+
+    def encrypt(self, plaintext: str) -> str:
+        return self._fernet.encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+    def decrypt(self, ciphertext: str) -> str:
+        try:
+            return self._fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
+        except InvalidToken as exc:
+            raise RuntimeError(
+                "Saved provider key cannot be decrypted. Restore the original "
+                "ULTRON_MASTER_KEY or .master.key, then re-enter the key."
+            ) from exc
+
+    @staticmethod
+    def hint(plaintext: str) -> str:
+        return f"•••• {plaintext[-4:]}" if len(plaintext) >= 4 else "••••••••"

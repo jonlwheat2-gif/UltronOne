@@ -1,0 +1,122 @@
+import type { Capability, DesktopStatus, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats, ActivityEvent } from './types'
+import { isNativeShell, nativeInvoke } from './native'
+
+const TOKEN_KEY = 'ultron-one-api-token'
+let sessionToken = ''
+let apiBase = ''
+let nativePreparation: Promise<void> | null = null
+
+interface NativeRuntimeConfig {
+  apiBase: string
+  apiToken: string
+  port: number
+  mode: 'development' | 'packaged'
+}
+
+export const getApiToken = () => sessionToken || localStorage.getItem(TOKEN_KEY) || ''
+export const setApiToken = (token: string) => {
+  sessionToken = ''
+  if (token) localStorage.setItem(TOKEN_KEY, token)
+  else localStorage.removeItem(TOKEN_KEY)
+}
+
+/** Resolve the loopback sidecar once per webview. Browser previews stay same-origin. */
+export function prepareApi(): Promise<void> {
+  if (!isNativeShell()) return Promise.resolve()
+  if (!nativePreparation) {
+    nativePreparation = (async () => {
+      const config = await nativeInvoke<NativeRuntimeConfig>('runtime_config')
+      const url = new URL(config.apiBase)
+      const port = Number(url.port || 80)
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || port !== config.port) {
+        throw new Error('The native runtime returned an invalid loopback address.')
+      }
+      apiBase = config.apiBase.replace(/\/$/, '')
+      // Deliberately memory-only: a per-launch credential is not persisted.
+      sessionToken = config.apiToken
+    })().catch((error) => {
+      nativePreparation = null
+      throw error
+    })
+  }
+  return nativePreparation
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  await prepareApi()
+  const token = getApiToken()
+  const headers = new Headers(options.headers)
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (isNativeShell()) headers.set('X-Ultron-Native', '1')
+  const response = await fetch(`${apiBase}/api${path}`, { ...options, headers })
+  if (!response.ok) {
+    let detail = `Request failed (${response.status})`
+    try {
+      const body = await response.json()
+      detail = body.detail || body.error || detail
+    } catch {
+      // Keep the status-based message when a proxy returns non-JSON.
+    }
+    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+  }
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  body: body === undefined ? undefined : JSON.stringify(body),
+})
+
+export const api = {
+  health: () => request<{ status: string; version: string }>('/health'),
+  sessions: () => request<{ sessions: Session[] }>('/sessions'),
+  createSession: (title?: string) => request<{ session: Session }>('/sessions', json('POST', { title })),
+  deleteSession: (id: string) => request<{ deleted: boolean }>(`/sessions/${id}`, json('DELETE')),
+  messages: (sessionId: string) => request<{ session: Session; messages: Message[] }>(`/sessions/${sessionId}/messages`),
+  chat: (sessionId: string, content: string, providerId?: string) => request<any>('/chat', json('POST', { session_id: sessionId, content, provider_id: providerId })),
+  providers: () => request<{ providers: Provider[]; active_id: string }>('/providers'),
+  createProvider: (payload: unknown) => request<{ provider: Provider }>('/providers', json('POST', payload)),
+  updateProvider: (id: string, payload: unknown) => request<{ provider: Provider }>(`/providers/${id}`, json('PUT', payload)),
+  activateProvider: (id: string) => request<{ providers: Provider[]; active_id: string }>(`/providers/${id}/activate`, json('POST')),
+  deleteProvider: (id: string) => request<{ deleted: boolean }>(`/providers/${id}`, json('DELETE')),
+  testProvider: (id: string) => request<any>(`/providers/${id}/test`, json('POST')),
+  testProviderPayload: (payload: unknown) => request<any>('/providers/test', json('POST', payload)),
+  memories: (query = '') => request<{ memories: MemoryItem[]; stats: Stats['memory'] }>(`/memories${query ? `?query=${encodeURIComponent(query)}` : ''}`),
+  createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
+  deleteMemory: (id: string) => request<{ deleted: boolean }>(`/memories/${id}`, json('DELETE')),
+  memoryGraph: () => request<MemoryGraph>('/memory/graph'),
+  proposals: () => request<{ proposals: Proposal[]; counts: Stats['proposals']; capabilities: Capability[] }>('/proposals'),
+  createProposal: (payload: unknown) => request<{ proposal: Proposal }>('/proposals', json('POST', payload)),
+  reviewProposal: (id: string, approve: boolean) => request<{ proposal: Proposal }>(`/proposals/${id}/review`, json('POST', { approve })),
+  archiveProposal: (id: string) => request<{ proposal: Proposal }>(`/proposals/${id}/archive`, json('POST')),
+  capabilities: () => request<{ capabilities: Capability[] }>('/capabilities'),
+  events: () => request<{ events: ActivityEvent[] }>('/events'),
+  stats: () => request<Stats>('/stats'),
+  settings: () => request<{ settings: Settings }>('/settings'),
+  updateSettings: (values: Partial<Settings>) => request<{ settings: Settings }>('/settings', json('PATCH', values)),
+  desktopStatus: () => request<DesktopStatus>('/desktop/status'),
+  setDesktopFeature: (featureId: string, enabled: boolean) => request<{ feature: any }>('/desktop/features', json('PATCH', { feature_id: featureId, enabled })),
+  desktopSystem: (includeProcesses = false) => request<any>(`/desktop/system${includeProcesses ? '?include_processes=true' : ''}`),
+  openApp: (alias: string) => request<any>('/desktop/open-app', json('POST', { alias })),
+  weather: (location: string) => request<any>('/desktop/weather', json('POST', { location })),
+  reminders: () => request<{ reminders: import('./types').Reminder[] }>('/desktop/reminders'),
+  createReminder: (title: string, dueAt: string) => request<{ reminder: import('./types').Reminder }>('/desktop/reminders', json('POST', { title, due_at: dueAt, kind: 'reminder' })),
+  createTimer: (seconds: number, label: string) => request<{ reminder: import('./types').Reminder }>('/desktop/timers', json('POST', { seconds, label })),
+  cancelReminder: (id: string) => request<{ cancelled: boolean }>(`/desktop/reminders/${id}`, json('DELETE')),
+  export: () => request<Record<string, unknown>>('/export'),
+}
+
+export const webSocketUrl = () => {
+  if (apiBase) {
+    const url = new URL(apiBase)
+    url.protocol = 'ws:'
+    url.pathname = '/ws'
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${window.location.host}/ws`
+}

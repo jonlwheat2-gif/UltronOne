@@ -1,0 +1,23 @@
+{
+  "name": "ultron-one-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "runtime": "node scripts/dev.mjs --runtime-only",
+    "build": "npm --prefix frontend run build",
+    "build:sidecar": "node scripts/python.mjs scripts/build_sidecar.py",
+    "icons": "node scripts/python.mjs scripts/generate_icons.py",
+    "test": "node scripts/python.mjs -m pytest",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "npm run build:sidecar && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

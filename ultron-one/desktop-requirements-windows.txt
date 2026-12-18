@@ -1,0 +1,4 @@
+-r requirements-desktop.txt
+pywinauto>=0.6,<1
+pyperclip>=1.9,<2
+send2trash>=1.8,<2

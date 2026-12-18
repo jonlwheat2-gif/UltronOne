@@ -1,0 +1,62 @@
+# ULTRON ONE
+
+A personal, local-first agent workstation combining ideas from OpenUltron and AbuZar-Ansarii/Ultron. The current implementation uses a React frontend, a loopback FastAPI runtime, SQLite persistence, encrypted BYOK credentials, provider-independent HTTP adapters, and a Tauri 2 native shell with a packaged Python sidecar.
+
+**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for the exact backup-time evidence and `backend/desktop/catalog.py` for the capability-by-capability registry.
+
+## Current experience
+
+- Persistent conversations, local memory/search/graph inspection, activity events, and cancellable agent runs.
+- Deterministic local demo mode that requires no provider key or network model.
+- BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API.
+- Supervised, declarative skill proposals; generated Python is not hot-loaded.
+- Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
+- Responsive main UI plus a separate floating-HUD entry point.
+- Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
+- An explicit 84-capability parity catalog: **11 ready / 14 partial / 59 planned** at this backup.
+
+High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
+
+## Development
+
+Prerequisites: Node.js 20.11+, Python 3.12+, and Rust stable for native work. Windows native builds also require Microsoft C++ Build Tools and WebView2.
+
+```bash
+npm ci
+npm ci --prefix frontend
+python -m venv .venv
+# Activate .venv using your shell's normal convention, then:
+python -m pip install -r requirements-dev.txt
+npm test
+npm run dev
+```
+
+`npm run dev` starts FastAPI on `127.0.0.1:8765` and Vite on port 5173. `npm run runtime` starts only FastAPI. `npm run tauri:dev` additionally attempts the native shell; that path has not yet been compile- or hardware-validated.
+
+## Windows build
+
+On Windows, from the project root with the virtual environment's Python available through `scripts/python.mjs`:
+
+```powershell
+npm ci
+npm ci --prefix frontend
+py -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements-desktop.txt
+npm test
+npm run build
+npm run tauri:build -- --bundles msi,nsis
+```
+
+The sidecar script builds and smoke-tests a self-contained Python executable before Tauri bundles it. Generated executables are intentionally not stored in Git. `.github/workflows/windows-desktop.yml` defines the Windows CI build and uploads unsigned MSI/NSIS artifacts.
+
+No installer had been produced at backup time. Installer signing, Microsoft SmartScreen behavior, microphone, tray, global shortcut, autostart, notifications, UI automation, and actual Windows sidecar startup still require validation on Windows.
+
+## Data and credentials
+
+Runtime data defaults to `data/` in development. Packaged launches receive per-user data/workspace paths from the Rust supervisor. Provider keys are encrypted with Fernet using `ULTRON_MASTER_KEY` or a local `data/.master.key`; the local-key fallback is not an enterprise secret manager. Packaged API tokens are generated per launch and held in webview memory rather than persisted by the frontend.
+
+Do not upload `data/`, `.env`, `.master.key`, virtual environments, or runtime databases to a shared backup. The Drive archive script excludes them.
+
+## References and licensing
+
+Reference commits and licensing caveats are recorded in `THIRD_PARTY_NOTICES.md`. Reference clones are not included in the source archive. In particular, AbuZar-Ansarii/Ultron's README claims MIT but no license file was found during inspection; do not assume that license is verified. Review attribution and asset licenses before distributing derived code or assets.
