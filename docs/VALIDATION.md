@@ -5,7 +5,7 @@ This note describes evidence, not aspirational status.
 ## Passed on the Linux build host
 
 - `npm run build`: TypeScript checking and Vite production build passed for both `index.html` and `hud.html`.
-- `npm test`: **20 tests passed**. Coverage includes preference-inflection recall, strict demo/export JSON serialization, pending evolution approval, provider-error redaction, mocked OpenAI-compatible/Anthropic/Gemini transports, BYOK encryption and export exclusion, custom `/models` discovery with sorted/deduplicated model IDs, opt-in provider failover before tool execution, desktop feature gates, system telemetry, reminder persistence/cancellation, one-shot due delivery, mocked Open-Meteo mapping, API-token enforcement, and CORS preflight.
+- `npm test`: **31 tests passed**. Coverage includes preference-inflection recall, strict demo/export JSON serialization, pending evolution approval, provider-error redaction, mocked OpenAI-compatible/Anthropic/Gemini transports, BYOK encryption and export exclusion, custom `/models` discovery with sorted/deduplicated model IDs, safe opt-in failover before tool execution, selected text/PDF/DOCX/PPTX indexing/search/removal, compressed document safety limits, invalid binary handling, and extension validation, safe export/import merge with pending-only skills and tool-trace exclusion, persisted credential-key restart/decrypt behavior, desktop feature gates, system telemetry, reminder persistence/cancellation, one-shot due delivery, mocked Open-Meteo mapping, API-token enforcement, and CORS preflight.
 - Python compilation passed for backend modules, tests, runtime entry, and build scripts.
 - Original PNG/ICO/SVG icons were generated locally and their file formats inspected.
 
@@ -17,7 +17,7 @@ A reminder test initially exposed a stale `scheduled` status in the due-event pa
 - The PyInstaller sidecar builder has not yet been executed end to end.
 - The Windows GitHub Actions workflow has not run; no MSI, NSIS installer, or Windows executable has been produced.
 - No interactive browser test, real external AI-provider request, microphone test, tray test, global-shortcut test, autostart test, native notification test, UI-automation test, or Windows hardware test has been completed.
-- Full parity is not claimed. The registry contains 84 entries: **11 ready, 14 partial, 59 planned**. “Ready” describes this implementation's current status, not complete equivalence to every upstream behavior.
+- Full parity is not claimed. The registry contains 84 entries: **11 ready, 16 partial, 57 planned**. “Ready” describes this implementation's current status, not complete equivalence to every upstream behavior.
 - Native voice, Voice ID, Pilot/input control, screen vision, gestures, camera/sentry, IoT, messaging, network scanning, and most workstation modules remain partial or planned.
 
 ## Restore/build note

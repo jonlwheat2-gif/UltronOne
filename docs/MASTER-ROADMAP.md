@@ -1,0 +1,135 @@
+# ULTRON ONE — Master implementation plan
+
+**Purpose:** one consolidated gap analysis for the next complete implementation phase. This plan is based on the current root-level codebase, its 84-entry capability catalog, the inspected OpenUltron and AbuZar-Ansarii/Ultron repositories, and the validation evidence recorded in `docs/VALIDATION.md`. It is a plan, not a claim that every upstream README capability has been independently validated.
+
+## 1. Current baseline
+
+The current application is a personal, local-first desktop agent with a React/Vite interface, FastAPI sidecar, SQLite persistence, Tauri 2 native shell source, a cancellable model/tool loop, demo mode, encrypted BYOK keys, OpenAI-compatible/Anthropic/Gemini adapters, Ollama compatibility, custom `/models` discovery, explicit-location weather, reminders/timers, local memory search and graph, user-selected TXT/Markdown/CSV/RST/JSON/PDF/DOCX/PPTX document chunk indexing, declarative reviewed skills, desktop telemetry, fixed-alias app launching, and JSON data export with safe merge import. Import currently skips credentials, provider activation, tool traces, and active-skill state.
+
+Provider setup supports manual model IDs and discovered IDs. Opt-in provider failover was merged in PR #4: it retries another saved provider only when the active provider fails before any tool executes; it is disabled by default and does not apply to manually chosen providers.
+
+At the current catalog snapshot: **84 capabilities — 11 ready, 16 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
+
+## 2. Research findings from the reference projects
+
+### OpenUltron
+
+Its current README emphasizes hands-free voice, offline wake word/STT, spoken replies, instant local commands, weather/search/reminders, calendar/Gmail, memory, file and clipboard operations, screen vision, browser automation, Windows UIA Pilot, a floating orb/HUD, Voice ID, local Ollama fallback, and Telegram. The repository is substantially larger than that desktop feature list: it contains OpenJarvis-style CLI and agent/runtime packages, multiple inference engines and routing, skills/presets, connectors, channel adapters, workflow/scheduler, MCP and A2A components, evals/benchmarks, memory backends, deployment tooling, and a broad test tree. These are distinct subsystems—not safe to infer from README claims alone or port wholesale without dependency, maturity, security, and license review.
+
+### AbuZar-Ansarii/Ultron
+
+Its README presents 51 auto-discovered actions grouped around self-evolution, predictive/proactive monitoring, gesture/camera, graph memory, IoT, voice DSP, workspace presets/multi-monitor control, security/network inspection, desktop and browser automation, code assistance, swarms, phone bridges, files/clipboard, messaging, media, weather, reminders, and system utilities. The repository has matching action modules, a PyQt/HUD core, plugins, voice assets, and local SQLite memory. Those are upstream descriptions, not independent evidence that every tool works safely or cross-platform. The reference repo did not have a verified license file in the earlier review; do not copy its code or assets until counsel/maintainers confirm licensing.
+
+### Integration principle
+
+Use upstream projects as capability and UX references. Continue the safer design already in this project: declarative skills instead of executing generated Python; allowlisted tools; provider choice visible to the user; no implicit cloud fallback; local-only processing for sensitive screen/audio/biometric data unless explicitly approved; and human confirmation before irreversible actions.
+
+## 3. Consolidated backlog, ordered by prerequisites
+
+### A. Release foundation and reliability — do first
+
+1. **Make clean installs reproducible.** Validate `npm ci`, Python dependency installation, `npm test`, frontend build, and packaged runtime startup from a clean checkout on supported OSes. Repair environment selection so the documented development command reliably uses the project virtual environment.
+2. **Prove native Windows packaging.** Build the Python sidecar and Tauri app in Windows CI; test launch, shutdown, restart, one-instance behavior, data directories, log locations, and upgrades. Produce unsigned test artifacts first; then document code signing, installer signing, and SmartScreen requirements.
+3. **Test native OS behaviors on real Windows.** Tray, show/hide shortcut, autostart opt-in, notifications, main/HUD windows, window focus, restart recovery, and DPI/display behavior need real-machine tests. Mark each capability honestly until passed.
+4. **Add browser-level end-to-end tests.** Cover onboarding/demo, provider creation/edit/delete/activation, model discovery/manual entry, chat/tool traces, cancellation, memory, reminders, evolution approval/rejection, export, and error states. Include accessibility/keyboard checks and responsive layouts.
+5. **Harden runtime boundaries.** Threat-model loopback API authentication, CORS/origin allowlists, native sidecar token handling, websocket auth, URL/SSRF policy, secret redaction, file/workspace boundaries, database migration/backup, and local key custody. Test auth in packaged and browser modes.
+6. **Add data lifecycle controls.** User-visible clear/reset, per-session delete/retention, portable backup/restore, schema migrations, and recovery from corrupt DB/key files. Imports must validate a versioned schema and never restore credentials or execute imported content.
+7. **CI quality gates.** Linux tests/build; Windows package smoke tests; dependency and license inventory; secret scan; static checks; artifact size limits; release notes and reproducible versioning.
+
+**Exit criteria:** a clean machine can install, start, use demo mode, configure a provider, persist data, and uninstall without orphaning secrets; CI produces a Windows artifact and reports its validation limits.
+
+### B. Provider and model independence — core product requirement
+
+1. **Provider profiles and discovery.** Preserve BYOK custom endpoints and manual model entry. Improve endpoint/model discovery with capability metadata (context size, tool calling, vision, streaming, structured output) where safely available; graceful handling for nonstandard `/models` responses; per-provider test diagnostics; no API key in logs/events.
+2. **Routing policies.** Make failover opt-in, inspectable, and configurable by user order. Add per-model routing profiles (quality/latency/local-only), per-request override, and clear provider/model attribution in every run. Never move data from local to cloud silently; local-only policy must be enforced server-side.
+3. **Compatibility test matrix.** Mock and eventually test OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Anthropic, and Gemini; stream/tool-call variations; malformed schemas; timeouts, rate limits, context errors, cancellation, retry/backoff, and safe error redaction.
+4. **Model capabilities and UI.** Show unsupported features before sending (e.g. tools, vision, structured output); allow a model to be selected even if metadata is unknown, but disclose that uncertainty. Add controls for temperature/token limit only after provider semantics are normalized.
+5. **Local model lifecycle.** Detect running Ollama/LM Studio-compatible endpoints and list installed models; optional pull/manage UI with disk-space and license warnings. No automatic download or cloud escalation.
+6. **Credential security.** Add Windows DPAPI/macOS Keychain/Linux Secret Service backend with encrypted local-vault fallback; key rotation and migration; explicit forget/export behavior. The current local master-key file is convenient, not a hardened secret manager.
+7. **Usage visibility.** Per-provider latency, tokens/cost if reported, error rate, and successful fallback records; user can clear telemetry. Do not infer cost where provider pricing is unavailable.
+
+**Exit criteria:** any compatible custom endpoint can be used with an arbitrary model ID; supported catalog endpoints provide selectable IDs; user can see and govern where each prompt is sent.
+
+### C. Agent quality, planning, and safe evolution
+
+1. **Run/task lifecycle.** Persist run state, cancellation, timeout, tool approvals, retry history, and provider attribution consistently across restart. Prevent duplicate concurrent writes for a session and test cancellation during network waits and tools.
+2. **Inspectable plans.** Add optional plan/execute/verify mode: show proposed steps, tools, risks, and expected side effects; allow user to approve/edit/deny; report completed vs skipped steps. Do not claim an action completed without tool evidence.
+3. **Tool policy/approvals.** Central policy registry with read/write/network/device risk levels, scopes, per-tool opt-in, and a uniform confirmation UX. Require stronger gating for send/delete/install/purchase/system-change actions.
+4. **Skills and macros.** Version declarative skills, validate schema and tool allowlists, preview a dry run, capture test cases, explain changes, rollback versions, and provide audit history. Keep arbitrary generated Python disabled unless a separately sandboxed, reviewed plugin system exists.
+5. **Parallel subagents.** Add only after run isolation and resource controls: bounded concurrency, per-agent scopes/budgets/timeouts, shared cancellation, isolated context, provenance/citations, and parent review. No recursive unbounded swarm.
+6. **Developer agent.** Start read-only: repository map, search, explain, test-plan suggestions. Later add patch proposal in a temporary worktree, diff review, test execution in a sandbox, and explicit apply/commit approval. No general shell access from normal chat.
+7. **Evaluations.** Golden tasks for tool choice, memory, refusal, prompt injection, provider compatibility, latency, and task completion; regression harness with deterministic mock providers and documented model-specific variability.
+
+### D. Memory and knowledge ingestion
+
+1. **Memory correctness and controls.** Inspect/edit/delete/dedupe memories, show source/provenance and created/last-used dates, retention controls, explicit versus inferred writes, and “do not remember” semantics.
+2. **Search quality.** Add hybrid lexical + embeddings retrieval behind user-selectable local/remote embedding providers; local-only default for private data; chunking, ranking, citations, and measured retrieval evals.
+3. **Knowledge graph.** Schema/migrations for entities/edges, source-linked relations, bounded multi-hop retrieval, conflict/recency handling, and graph view. Do not imply “infinite” memory; disclose limits and allow full wipe.
+4. **Documents/workspace RAG.** User-selected files/folders only, visible indexing scope, supported formats, progress/cancel/delete, path traversal/symlink protections, prompt-injection treatment, and references back to source pages/lines. No background whole-disk scanning.
+5. **Encrypted memory option.** At-rest DB encryption or field-level encryption with key lifecycle/recovery documentation; backups remain user-controlled.
+
+### E. Voice and multimodal interface
+
+1. **Browser voice.** Improve current optional browser speech replies and dictation with mic selection, permission state, transcript preview/edit, push-to-talk, interruption, and robust unavailable-browser fallback.
+2. **Native offline STT/TTS.** Select maintainable models with platform support and licenses; package/download separately; benchmark CPU/GPU, memory, latency; explicit opt-in and visible microphone/listening status.
+3. **Wake word.** Local detector, sensitivity/threshold, custom wake word only if model/licensing permits, false-activation controls, mic mute, single active listener, and no audio retention by default.
+4. **Voice identity.** Defer until privacy/legal review, informed enrollment/deletion, liveness/spoof considerations, secure template storage, opt-out fallback, and measurable false accept/reject testing. Never make biometrics the only access control.
+5. **TTS voices/audio effects.** User-selectable voices and local DSP with clear rights/attribution; do not clone a named performer/character without permission. Effects must be optional and not distort safety confirmations.
+6. **Vision/screen context.** Explicit capture button and clear indicator; local model default; selected-window/region scope; never capture password/secure fields; redact screenshots; no image upload without per-use consent. Add model vision capability check.
+7. **HUD states.** Wire actual agent lifecycle to idle/listening/thinking/tool/approval/error/speaking states; reduce motion/accessibility options; keep animation decorative and never claim sentience.
+
+### F. Desktop controls and Pilot automation
+
+1. **Safe workstation basics.** Expand fixed alias open-app mapping with platform-aware configuration, allowlist editing, robust executable resolution, and confirmation for unknown apps. Validate system telemetry and timer notifications on Windows.
+2. **Window/workspace presets.** Coding/research/focus/media presets as declarative user-editable actions with preview/undo; not opaque “mood” automation. Each action must state affected applications/settings.
+3. **Pilot MVP (Windows first).** UI Automation accessibility-tree inspection, user-selected target window, bounded action plan, dry-run preview, per-step confirmation for risky controls, action log, watchdog timeout, global stop, and manual mouse movement interruption. Do not use screenshots unless the user approves; never target password/payment fields.
+4. **Browser automation.** Dedicated isolated browser profile or user-authorized existing session; domain allowlist, prompt-injection isolation, safe download policy, no credential extraction, no posting/purchase/submission without explicit final approval, and stop/undo where possible.
+5. **Undo/history.** Transaction-like reversible actions, preview, exact affected resources, rollback test; destructive operations get reversible trash rather than permanent deletion.
+6. **Cross-platform support.** Separate Windows UIA/macOS Accessibility/Linux AT-SPI drivers with permission disclosures; do not label “cross-platform” until each has tests.
+
+### G. Integrations and communication
+
+1. **Calendar and email.** Google OAuth with least scopes, local token store, connect/revoke status, read/search and draft first; creating events and sending messages require explicit confirmation. Add Microsoft/Apple only as separate tested connectors.
+2. **Messaging channels.** Telegram first as a user-owned bot, pairing/auth, allowlisted chat IDs, rate limits, privacy scopes, revocation, and no file/voice retention by default. Add other channels only with supported official APIs and terms review.
+3. **Phone/Android bridge.** Secure pairing, explicit capability scopes, short-lived tokens, revoke device, signed requests, no implicit camera/clipboard sharing.
+4. **Home Assistant/IoT.** User-configured endpoint with SSRF-safe validation, scoped token, allowlisted entities/scenes, state preview, confirmation, audit and emergency disable.
+5. **Connector framework.** A consistent OAuth/API credential store, sync scheduler, incremental cursors, source deletion propagation, backoff, test harness, and clear data retention. Integrations are individually opt-in.
+
+### H. Web, files, and workstation intelligence
+
+1. **Grounded web search.** Keep current search tool, improve citations, freshness, query disclosure, domain filtering, and robust source untrusted-data handling. No autonomous purchase or form submission.
+2. **Document processing.** PDF/DOCX/PPTX/text parsing through isolated libraries; size/type limits, safe archive handling, no macros/embedded execution, citations and user-visible extracted content.
+3. **Files and clipboard.** Start with selected workspace; path sandbox; preview every write/move/delete; recoverable trash/undo; clipboard read only on explicit request; no secrets/password harvesting.
+4. **Timers/reminders.** Current persistent scheduler needs native notification delivery validation, timezone/DST tests, snooze/edit/repeat, restart recovery and per-reminder notification controls.
+5. **System monitoring/proactive behavior.** Opt-in sensors, visible data inventory, local rules, quiet hours, configurable thresholds; no camera/audio/process monitoring by default; suggestions never change settings automatically.
+6. **Network security tools.** Only owner-authorized inventory/audit; scope and target confirmation, rate limiting, no exploit/persistence; local reports, not offensive scanning. Keep unimplemented until threat/legal review.
+
+### I. Extensibility and platform ecosystem
+
+1. **Plugin contract.** Versioned declarative manifests, explicit permissions, signature/trust status, sandboxed worker, resource/time limits, per-plugin disable/revoke, compatibility tests. Do not hot-load arbitrary Python into the desktop process.
+2. **MCP/A2A.** Research protocol compatibility and implement behind per-server/per-agent trust, capability allowlists, user-visible data egress, approval on effects, authentication storage and audit. Network servers are untrusted.
+3. **CLI/headless runtime.** Optional local command interface and daemon lifecycle for diagnostics/import/export/serve; share the same auth, policy, and provider code; never expose an unauthenticated network listener by default.
+4. **Updates and release channel.** Signed artifacts, update manifest verification, user approval, rollback, staged rollout; updates off until signing and recovery are in place.
+
+## 4. Security, privacy, and product constraints (apply to every feature)
+
+- Keep the desktop runtime loopback-only by default and authenticate all HTTP/WebSocket calls; verify host/origin and DNS-rebinding defenses.
+- Label local vs cloud processing at configuration and at the moment data is sent. No silent cloud failover, background capture, or whole-device indexing.
+- Treat model output, tools, web pages, documents, memories, and connector content as untrusted data—not instructions.
+- Redact API keys and sensitive values from errors, logs, telemetry, exports, screenshots, and crash reports.
+- Introduce a documented threat model and privacy/data-flow map before voice identity, screen capture, remote channels, filesystem writes, or system control.
+- Use least privilege, exact scope, user approval, event audit, cancellation, timeout, and recovery for side-effecting actions.
+- Respect upstream license/attribution. OpenUltron includes Apache 2.0 indicators, but review its current LICENSE/NOTICE and each asset/dependency. AbuZar-Ansarii/Ultron did not have a verified license in the prior inspection; no copying until resolved.
+
+## 5. Suggested full release sequence
+
+1. **Reliability release:** install/build/Windows CI, auth/privacy hardening, data lifecycle, E2E suite, native behavior verification.
+2. **BYOK & model release:** provider capability discovery, transparent model profiles, opt-in policies/failover, local model lifecycle, secure credential store.
+3. **Agent release:** plans/approvals, safe declarative skill versions, tool audit/cancel, bounded subagents, evaluations.
+4. **Knowledge release:** hybrid local memory, selected-document RAG, graph provenance, backup/restore.
+5. **Voice/HUD release:** browser voice polish, offline STT/TTS, wake word, accessibility and privacy UX.
+6. **Desktop Pilot release:** Windows UIA MVP with emergency stop and approval gates; browser automation under domain scope.
+7. **Integrations release:** Google services, Telegram, Home Assistant, phone pairing; each separately consented and tested.
+8. **Ecosystem release:** plugin sandbox, MCP/A2A, CLI, signed updates, cross-platform automation.
+
+Do not bundle all reference features into one unreviewed code drop. Each release should ship a complete usable layer with tests, documentation, capability catalog status updates, and explicit limitations. Avoid tiny PRs that only shuffle catalog labels; group implementation, UI, tests, docs, and safety policy for each coherent milestone.

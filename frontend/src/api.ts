@@ -85,6 +85,9 @@ export const api = {
   testProviderPayload: (payload: unknown) => request<any>('/providers/test', json('POST', payload)),
   discoverModels: (payload: unknown) => request<{ models: string[] }>('/providers/models', json('POST', payload)),
   memories: (query = '') => request<{ memories: MemoryItem[]; stats: Stats['memory'] }>(`/memories${query ? `?query=${encodeURIComponent(query)}` : ''}`),
+  knowledgeDocuments: () => request<{ documents: Array<{ id: string; filename: string; chunks: number; created_at: string }> }>('/knowledge/documents'),
+  ingestKnowledgeDocument: (filename: string, text: string | null, contentBase64: string | null = null) => request<{ document: { id: string; filename: string; chunks: number; created_at: string } }>('/knowledge/documents', json('POST', { filename, text, content_base64: contentBase64 })),
+  deleteKnowledgeDocument: (id: string) => request<{ deleted: boolean; chunks: number }>(`/knowledge/documents/${id}`, json('DELETE')),
   createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
   deleteMemory: (id: string) => request<{ deleted: boolean }>(`/memories/${id}`, json('DELETE')),
   memoryGraph: () => request<MemoryGraph>('/memory/graph'),
@@ -107,6 +110,7 @@ export const api = {
   createTimer: (seconds: number, label: string) => request<{ reminder: import('./types').Reminder }>('/desktop/timers', json('POST', { seconds, label })),
   cancelReminder: (id: string) => request<{ cancelled: boolean }>(`/desktop/reminders/${id}`, json('DELETE')),
   export: () => request<Record<string, unknown>>('/export'),
+  importData: (data: unknown) => request<any>('/import', json('POST', data)),
 }
 
 export const webSocketUrl = () => {

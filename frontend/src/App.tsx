@@ -199,6 +199,11 @@ export default function App() {
     void refreshStats()
   }, [refreshStats])
 
+  const onImported = useCallback(async () => {
+    await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents()])
+    onDataChange()
+  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, onDataChange])
+
   useEffect(() => {
     let mounted = true
     const initialize = async () => {
@@ -497,7 +502,7 @@ export default function App() {
             {page === 'memory' && <MemoryPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'evolution' && <EvolutionPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} onPrefillChat={prefillChat} />}
             {page === 'providers' && <ProvidersPage providers={providers} activeId={settings.active_provider} onChanged={refreshProviders} notify={notify} />}
-            {page === 'settings' && <SettingsPage settings={settings} onSave={saveSettings} notify={notify} />}
+            {page === 'settings' && <SettingsPage settings={settings} onSave={saveSettings} onImported={onImported} notify={notify} />}
           </main>
           {page === 'chat' && <CoreRail state={coreState} running={running} connection={connection} provider={activeProvider} stats={stats} activities={activities} onNavigate={navigate} />}
         </div>
