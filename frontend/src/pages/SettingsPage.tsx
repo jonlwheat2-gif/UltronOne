@@ -7,6 +7,7 @@ import {
   LoaderCircle,
   Save,
   ShieldCheck,
+  Upload,
   Sparkles,
   User,
   Volume2,
@@ -17,13 +18,15 @@ import type { Settings } from '../types'
 interface SettingsPageProps {
   settings: Settings
   onSave: (values: Partial<Settings>) => Promise<void>
+  onImported: () => Promise<void>
   notify: (message: string, kind?: 'success' | 'error') => void
 }
 
-export default function SettingsPage({ settings, onSave, notify }: SettingsPageProps) {
+export default function SettingsPage({ settings, onSave, onImported, notify }: SettingsPageProps) {
   const [form, setForm] = useState<Settings>(settings)
   const [busy, setBusy] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   useEffect(() => setForm(settings), [settings])
 
@@ -55,6 +58,35 @@ export default function SettingsPage({ settings, onSave, notify }: SettingsPageP
       notify(error instanceof Error ? error.message : 'Export failed.', 'error')
     } finally {
       setExporting(false)
+    }
+  }
+
+  const importFile = async (file?: File) => {
+    if (!file) return
+    if (file.size > 8_000_000) {
+      notify('Import files are limited to 8 MB.', 'error')
+      return
+    }
+    setImporting(true)
+    try {
+      const data: any = JSON.parse(await file.text())
+      if (!data || data.product !== 'ULTRON ONE') throw new Error('Choose an Ultron One JSON export.')
+      const sessions = Array.isArray(data.sessions) ? data.sessions.length : 0
+      const messages = Array.isArray(data.messages) ? data.messages.length : 0
+      const memories = Array.isArray(data.memories) ? data.memories.length : 0
+      const proposals = Array.isArray(data.proposals) ? data.proposals.length : 0
+      const confirmed = window.confirm(
+        `Merge this export into current local data?\n\n${sessions} conversations, ${messages} messages, ${memories} memories, and ${proposals} skill proposals. Existing data will not be replaced. Provider keys, tool traces, and active skill status are never imported; restored skills remain pending review.`,
+      )
+      if (!confirmed) return
+      const result = await api.importData(data)
+      await onImported()
+      const counts = result.imported
+      notify(`Imported ${counts.sessions} conversations, ${counts.messages} messages, ${counts.memories} memories, and ${counts.skills_pending_review} skills pending review.`)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Import failed.', 'error')
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -93,7 +125,7 @@ export default function SettingsPage({ settings, onSave, notify }: SettingsPageP
         </div>
 
         <aside className="settings-side">
-          <section className="panel settings-section"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Portable by default</h3></div><Download size={18} /></div><p className="muted-copy">Export conversations, memories, proposals, settings, and sanitized provider metadata as JSON.</p><div className="export-note"><ShieldCheck size={15} /><span>API keys and the encryption key are always excluded.</span></div><button className="secondary-button button-full" onClick={() => void exportData()} disabled={exporting}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />} Export local data</button></section>
+          <section className="panel settings-section"><div className="panel-heading"><div><div className="eyebrow">YOUR DATA</div><h3>Portable by default</h3></div><Download size={18} /></div><p className="muted-copy">Export conversations, memories, proposals, settings, and sanitized provider metadata as JSON.</p><div className="export-note"><ShieldCheck size={15} /><span>API keys and the encryption key are always excluded.</span></div><button className="secondary-button button-full" onClick={() => void exportData()} disabled={exporting}>{exporting ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />} Export local data</button><label className={`secondary-button button-full import-data-button ${importing ? 'is-disabled' : ''}`}>{importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />} Merge an export<input type="file" accept="application/json,.json" disabled={importing} onChange={(event) => { const file = event.target.files?.[0]; void importFile(file); event.currentTarget.value = '' }} /></label><p className="muted-copy">Import merges local text and settings. It skips credentials and tool traces; skills require a new approval.</p></section>
           <section className="panel settings-section"><div className="eyebrow">NATIVE WINDOWS</div><h3>Desktop controls live separately.</h3><p className="muted-copy">Microphone, wake word, UI automation, global shortcuts, tray, autostart, and high-risk workstation tools are managed from the Desktop feature center.</p><div className="boundary-list"><span>Opt-in native modules</span><span>Approval for irreversible actions</span><span>Emergency stop for Pilot</span><span>No silent self-modifying code</span></div></section>
         </aside>
       </div>

@@ -31,11 +31,14 @@ class CredentialVault:
 
         key_path = self.data_dir / ".master.key"
         if key_path.exists():
+            # Fernet accepts the 44-byte URL-safe base64 key itself; decoding
+            # it here yields 32 raw bytes and causes startup to reject it.
             key = key_path.read_bytes().strip()
             try:
-                return base64.urlsafe_b64decode(key)
+                Fernet(key)
             except Exception as exc:
                 raise RuntimeError(f"Invalid credential key in {key_path}") from exc
+            return key
 
         key = Fernet.generate_key()
         key_path.write_bytes(key)

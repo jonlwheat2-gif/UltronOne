@@ -3,6 +3,7 @@ import {
   Brain,
   Clock3,
   Database,
+  FileText,
   GitBranch,
   LoaderCircle,
   Network,
@@ -23,6 +24,8 @@ interface MemoryPageProps {
 
 export default function MemoryPage({ dataVersion, onDataChange, notify }: MemoryPageProps) {
   const [memories, setMemories] = useState<MemoryItem[]>([])
+  const [documents, setDocuments] = useState<Array<{ id: string; filename: string; chunks: number; created_at: string }>>([])
+  const [ingesting, setIngesting] = useState(false)
   const [graph, setGraph] = useState<MemoryGraph>({ nodes: [], links: [] })
   const [stats, setStats] = useState<Stats['memory']>({ memories: 0, connections: 0, latest: null })
   const [query, setQuery] = useState('')
@@ -37,10 +40,11 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [memoryResult, graphResult] = await Promise.all([api.memories(activeQuery), api.memoryGraph()])
+      const [memoryResult, graphResult, documentResult] = await Promise.all([api.memories(activeQuery), api.memoryGraph(), api.knowledgeDocuments()])
       setMemories(memoryResult.memories)
       setStats(memoryResult.stats)
       setGraph(graphResult)
+      setDocuments(documentResult.documents)
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not load memory.', 'error')
     } finally {
@@ -85,6 +89,51 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
     }
   }
 
+  const ingestFile = async (file?: File) => {
+    if (!file) return
+    const binary = /\.(pdf|docx)$/i.test(file.name)
+    if (file.size > (binary ? 5_000_000 : 150_000)) {
+      notify(binary ? 'PDF/DOCX files are limited to 5 MB.' : 'Text files are limited to 150 KB.', 'error')
+      return
+    }
+    setIngesting(true)
+    try {
+      let result
+      if (binary) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result || ''))
+          reader.onerror = () => reject(new Error('Could not read the selected file.'))
+          reader.readAsDataURL(file)
+        })
+        result = await api.ingestKnowledgeDocument(file.name, null, dataUrl.split(',')[1] || '')
+      } else {
+        const text = await file.text()
+        if (text.length > 150_000) throw new Error('Extracted text is limited to 150,000 characters.')
+        result = await api.ingestKnowledgeDocument(file.name, text)
+      }
+      notify(`Indexed ${result.document.filename} into ${result.document.chunks} local chunks.`)
+      onDataChange()
+      await load()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not index the selected document.', 'error')
+    } finally {
+      setIngesting(false)
+    }
+  }
+
+  const removeDocument = async (document: typeof documents[number]) => {
+    if (!window.confirm(`Remove ${document.filename} and all of its indexed chunks?`)) return
+    try {
+      await api.deleteKnowledgeDocument(document.id)
+      notify(`Removed ${document.filename} from local knowledge.`)
+      onDataChange()
+      await load()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not remove this document.', 'error')
+    }
+  }
+
   const removeMemory = async (id: string) => {
     if (!window.confirm('Delete this memory and its graph connections?')) return
     try {
@@ -106,13 +155,25 @@ export default function MemoryPage({ dataVersion, onDataChange, notify }: Memory
           <h1>Memory that stays yours.</h1>
           <p>Facts, preferences, and connections are stored in local SQLite. Recall uses FTS and lightweight lexical matching—no embedding provider required.</p>
         </div>
-        <button className="primary-button" onClick={() => setShowAdd((value) => !value)}>{showAdd ? <X size={16} /> : <Plus size={16} />}{showAdd ? 'Cancel' : 'Add memory'}</button>
+        <div className="memory-header-actions">
+          <label className={`secondary-button ${ingesting ? 'is-disabled' : ''}`}>
+            {ingesting ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />} Index text file
+            <input type="file" accept=".txt,.md,.markdown,.rst,.csv,.json,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" disabled={ingesting} onChange={(event) => { const file = event.target.files?.[0]; void ingestFile(file); event.currentTarget.value = '' }} />
+          </label>
+          <button className="primary-button" onClick={() => setShowAdd((value) => !value)}>{showAdd ? <X size={16} /> : <Plus size={16} />}{showAdd ? 'Cancel' : 'Add memory'}</button>
+        </div>
       </header>
 
       <section className="metric-grid">
         <div className="metric-card"><div className="metric-card__icon"><Database size={18} /></div><div><strong>{stats.memories}</strong><span>Stored memories</span></div><small>LOCAL SQLITE</small></div>
         <div className="metric-card"><div className="metric-card__icon metric-card__icon--cyan"><GitBranch size={18} /></div><div><strong>{stats.connections}</strong><span>Graph connections</span></div><small>WEIGHTED EDGES</small></div>
         <div className="metric-card"><div className="metric-card__icon metric-card__icon--amber"><Clock3 size={18} /></div><div><strong>{stats.latest ? new Date(stats.latest).toLocaleDateString() : '—'}</strong><span>Latest imprint</span></div><small>Persisted across restarts</small></div>
+      </section>
+
+      <section className="panel knowledge-panel">
+        <div className="panel-heading"><div><div className="eyebrow">SELECTED DOCUMENTS</div><h3>Local knowledge index</h3></div><FileText size={18} /></div>
+        <p className="muted-copy">TXT, Markdown, CSV, RST, and JSON text files up to 150 KB plus PDF/DOCX files up to 5 MB are parsed and chunked into local search. The original file is not retained. If memory retrieval is enabled, relevant indexed text may be included in prompts sent to your selected provider.</p>
+        {documents.length ? <div className="knowledge-document-list">{documents.map((document) => <article key={document.id} className="knowledge-document"><div><strong>{document.filename}</strong><small>{document.chunks} chunks · indexed {new Date(document.created_at).toLocaleDateString()}</small></div><button className="icon-button icon-button--small" onClick={() => void removeDocument(document)} aria-label={`Remove ${document.filename}`}><Trash2 size={14} /></button></article>)}</div> : <p className="knowledge-empty">No documents indexed. Choose a text file to add it to local recall.</p>}
       </section>
 
       {showAdd && (

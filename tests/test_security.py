@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException, Request
 
 import backend.main as main
+from backend.security import CredentialVault
 
 
 def request_with_authorization(value: str) -> Request:
@@ -25,6 +26,13 @@ async def test_native_api_token_is_required_when_configured(monkeypatch: pytest.
         await main.require_api_token(request_with_authorization("Bearer wrong"))
     assert wrong.value.status_code == 401
     await main.require_api_token(request_with_authorization("Bearer expected-test-token"))
+
+
+def test_local_credential_key_survives_runtime_restart(tmp_path) -> None:
+    first = CredentialVault(tmp_path)
+    ciphertext = first.encrypt("persisted-provider-key")
+    second = CredentialVault(tmp_path)
+    assert second.decrypt(ciphertext) == "persisted-provider-key"
 
 
 def test_native_cors_preflight(client) -> None:

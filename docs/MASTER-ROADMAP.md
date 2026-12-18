@@ -4,11 +4,11 @@
 
 ## 1. Current baseline
 
-The current application is a personal, local-first desktop agent with a React/Vite interface, FastAPI sidecar, SQLite persistence, Tauri 2 native shell source, a cancellable model/tool loop, demo mode, encrypted BYOK keys, OpenAI-compatible/Anthropic/Gemini adapters, Ollama compatibility, custom `/models` discovery, explicit-location weather, reminders/timers, local memory search and graph, declarative reviewed skills, desktop telemetry, fixed-alias app launching, and JSON data export.
+The current application is a personal, local-first desktop agent with a React/Vite interface, FastAPI sidecar, SQLite persistence, Tauri 2 native shell source, a cancellable model/tool loop, demo mode, encrypted BYOK keys, OpenAI-compatible/Anthropic/Gemini adapters, Ollama compatibility, custom `/models` discovery, explicit-location weather, reminders/timers, local memory search and graph, user-selected TXT/Markdown/CSV/RST/JSON/PDF/DOCX document chunk indexing, declarative reviewed skills, desktop telemetry, fixed-alias app launching, and JSON data export with safe merge import. Import currently skips credentials, provider activation, tool traces, and active-skill state.
 
-Provider setup supports manual model IDs and discovered IDs. An opt-in failover change is under PR #4: it retries another saved provider only when the active provider fails before any tool executes; it is disabled by default and does not apply to manually chosen providers. Verify its merge state before building on it.
+Provider setup supports manual model IDs and discovered IDs. Opt-in provider failover was merged in PR #4: it retries another saved provider only when the active provider fails before any tool executes; it is disabled by default and does not apply to manually chosen providers.
 
-At the current catalog snapshot: **84 capabilities — 11 ready, 15 partial, 58 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
+At the current catalog snapshot: **84 capabilities — 11 ready, 16 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
 
 ## 2. Research findings from the reference projects
 

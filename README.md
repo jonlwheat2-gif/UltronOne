@@ -6,14 +6,14 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 
 ## Current experience
 
-- Persistent conversations, local memory/search/graph inspection, activity events, and cancellable agent runs.
+- Persistent conversations, local memory/search/graph inspection, user-selected TXT/Markdown/CSV/RST/JSON/PDF/DOCX document indexing, activity events, and cancellable agent runs.
 - Deterministic local demo mode that requires no provider key or network model.
 - BYOK adapters for OpenAI-compatible services, Anthropic, Gemini, and Ollama through its OpenAI-compatible API. Custom compatible endpoints can list available models from `/models`, while manual model IDs remain supported for providers with nonstandard catalogs. Optional provider failover retries before any tools run and never applies to a manually selected chat provider.
 - Supervised, declarative skill proposals; generated Python is not hot-loaded.
 - Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
-- Responsive main UI plus a separate floating-HUD entry point.
+- Responsive main UI plus a separate floating-HUD entry point; selected text and PDF/DOCX files can be indexed into local memory search, and versioned JSON exports can be merged back without importing credentials or replayable tool traces.
 - Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
-- An explicit 84-capability parity catalog: **11 ready / 15 partial / 58 planned** at this backup.
+- An explicit 84-capability parity catalog: **11 ready / 16 partial / 57 planned** at this backup.
 
 High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
 

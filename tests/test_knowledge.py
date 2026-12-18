@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import base64
+import io
+
+from docx import Document
+from fastapi.testclient import TestClient
+
+
+def test_text_document_ingest_search_and_delete(client: TestClient) -> None:
+    text = (
+        "Ultron local knowledge ingestion supports selected text files.\n\n"
+        "This paragraph contains the special quasar observatory phrase for search.\n\n"
+        "The indexed text is stored as local chunks and can be removed by document."
+    )
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "../private/observatory-notes.md",
+        "text": text,
+    })
+    assert response.status_code == 201, response.text
+    document = response.json()["document"]
+    assert document["filename"] == "observatory-notes.md"
+    assert document["chunks"] >= 1
+
+    listing = client.get("/api/knowledge/documents").json()["documents"]
+    found = next(item for item in listing if item["id"] == document["id"])
+    assert found["filename"] == "observatory-notes.md"
+    assert found["chunks"] == document["chunks"]
+
+    recalled = client.get("/api/memories", params={"query": "quasar observatory"}).json()["memories"]
+    assert any("quasar observatory" in item["content"] for item in recalled)
+    assert all(item["source"].startswith(f"doc:{document['id']}:") for item in recalled)
+
+    deleted = client.delete(f"/api/knowledge/documents/{document['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json()["chunks"] == document["chunks"]
+    assert not any(item["id"] == document["id"] for item in client.get("/api/knowledge/documents").json()["documents"])
+    assert not any("quasar observatory" in item["content"] for item in client.get("/api/memories", params={"query": "quasar observatory"}).json()["memories"])
+
+
+def test_docx_is_extracted_locally_for_search(client: TestClient) -> None:
+    buffer = io.BytesIO()
+    document = Document()
+    document.add_heading("Local DOCX test", level=1)
+    document.add_paragraph("The rare heliotrope greenhouse keyword is searchable after ingestion.")
+    document.save(buffer)
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "greenhouse.docx",
+        "content_base64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+    })
+    assert response.status_code == 201, response.text
+    document_id = response.json()["document"]["id"]
+    matches = client.get("/api/memories", params={"query": "heliotrope greenhouse"}).json()["memories"]
+    assert any(item["source"].startswith(f"doc:{document_id}:") for item in matches)
+    assert client.delete(f"/api/knowledge/documents/{document_id}").status_code == 200
+
+
+def test_binary_ingest_rejects_invalid_base64(client: TestClient) -> None:
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "bad.pdf", "content_base64": "not-base64!",
+    })
+    assert response.status_code == 400
+
+
+def test_document_ingest_rejects_non_text_extensions(client: TestClient) -> None:
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "payload.exe",
+        "text": "not executable, but unsupported as a document type",
+    })
+    assert response.status_code == 415
+
+
+def test_document_delete_validates_identifier(client: TestClient) -> None:
+    assert client.delete("/api/knowledge/documents/not-a-valid-id").status_code == 400

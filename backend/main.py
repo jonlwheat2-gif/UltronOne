@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import os
 import secrets
@@ -18,6 +20,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
+from docx import Document as WordDocument
+from pypdf import PdfReader
 
 from . import __version__
 from .agent import AgentRuntime
@@ -28,7 +32,7 @@ from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
 from .desktop.weather import forecast
-from .evolution import ProposalStore
+from .evolution import ProposalStore, validate_proposal
 from .memory import MemoryStore
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
 from .security import CredentialVault
@@ -72,6 +76,12 @@ class ProviderPayload(BaseModel):
 class MemoryPayload(BaseModel):
     content: str = Field(min_length=1, max_length=20_000)
     tags: list[str] = Field(default_factory=list, max_length=8)
+
+
+class KnowledgeDocumentPayload(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    text: str | None = Field(default=None, max_length=150_000)
+    content_base64: str | None = Field(default=None, max_length=7_000_000)
 
 
 class ProposalPayload(BaseModel):
@@ -547,6 +557,123 @@ async def delete_memory(memory_id: str) -> dict[str, Any]:
     return {"deleted": True, "id": memory_id}
 
 
+@router.get("/knowledge/documents")
+async def list_knowledge_documents() -> dict[str, Any]:
+    rows = db.query(
+        "SELECT source, COUNT(*) AS chunks, MIN(created_at) AS created_at "
+        "FROM memories WHERE source LIKE 'doc:%' GROUP BY source ORDER BY created_at DESC"
+    )
+    documents = []
+    for row in rows:
+        parts = str(row["source"]).split(":", 2)
+        if len(parts) == 3:
+            documents.append({"id": parts[1], "filename": parts[2], "chunks": row["chunks"], "created_at": row["created_at"]})
+    return {"documents": documents}
+
+
+@router.post("/knowledge/documents", status_code=201)
+async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[str, Any]:
+    # Only explicitly selected files are accepted; paths and original binaries
+    # are never persisted. Binary formats are parsed locally from one bounded upload.
+    filename = payload.filename.replace("\\", "/").split("/")[-1].strip()
+    text_suffixes = {".txt", ".md", ".markdown", ".rst", ".csv", ".json"}
+    binary_suffixes = {".pdf", ".docx"}
+    suffix = Path(filename).suffix.lower()
+    if suffix not in text_suffixes | binary_suffixes:
+        raise HTTPException(status_code=415, detail="Choose TXT, Markdown, CSV, RST, JSON, PDF, or DOCX.")
+    if not filename or any(ord(char) < 32 for char in filename):
+        raise HTTPException(status_code=400, detail="The selected filename is invalid.")
+    if suffix in text_suffixes:
+        if payload.text is None or payload.content_base64 is not None:
+            raise HTTPException(status_code=400, detail="Send plain-text content for this file type.")
+        text = payload.text.replace("\x00", "").strip()
+    else:
+        if payload.content_base64 is None or payload.text is not None:
+            raise HTTPException(status_code=400, detail="Send this binary file as base64 content.")
+        try:
+            raw = base64.b64decode(payload.content_base64, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise HTTPException(status_code=400, detail="The file upload is not valid base64.") from exc
+        if len(raw) > 5_000_000:
+            raise HTTPException(status_code=413, detail="Binary documents are limited to 5 MB.")
+        try:
+            if suffix == ".pdf":
+                reader = PdfReader(io.BytesIO(raw), strict=False)
+                if reader.is_encrypted:
+                    raise HTTPException(status_code=415, detail="Password-protected PDFs are not indexed.")
+                if len(reader.pages) > 200:
+                    raise HTTPException(status_code=413, detail="PDFs are limited to 200 pages.")
+                text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+            else:
+                document = WordDocument(io.BytesIO(raw))
+                segments = [paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()]
+                for table in document.tables:
+                    segments.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+                text = "\n".join(segments)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Could not safely extract text from this document.") from exc
+        if len(text) > 150_000:
+            raise HTTPException(status_code=413, detail="Extracted document text is limited to 150,000 characters.")
+        text = text.replace("\x00", "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="The selected document contains no readable text.")
+    safe_name = "".join(char for char in filename if char.isalnum() or char in " ._-()").strip()[:48] or "document.txt"
+    document_id = uuid.uuid4().hex[:12]
+    source = f"doc:{document_id}:{safe_name}"
+    # Bound chunk count and overlap. Paragraph boundaries are preferred; each
+    # chunk remains small enough for reliable FTS search and model context.
+    limit = 1800
+    chunks: list[str] = []
+    remaining = text
+    while remaining and len(chunks) < 100:
+        if len(remaining) <= limit:
+            piece, remaining = remaining, ""
+        else:
+            boundary = remaining.rfind("\n\n", 0, limit)
+            if boundary < limit // 2:
+                boundary = remaining.rfind(" ", 0, limit)
+            if boundary < limit // 2:
+                boundary = limit
+            piece = remaining[:boundary].strip()
+            remaining = remaining[max(0, boundary - 160):].strip()
+        if piece:
+            chunks.append(piece)
+    if remaining:
+        raise HTTPException(status_code=413, detail="This document is too large to index in one pass (maximum 100 chunks).")
+    saved: list[dict[str, Any]] = []
+    try:
+        for index, chunk in enumerate(chunks):
+            saved.append(memory.add(
+                f"Document: {safe_name} (chunk {index + 1}/{len(chunks)})\n{chunk}",
+                tags=["document", f"docid-{document_id}"],
+                source=source,
+            ))
+    except Exception:
+        # Roll back a partial ingest if the memory index fails mid-document.
+        for item in saved:
+            memory.delete(item["id"])
+        raise
+    event = db.add_event("document_indexed", f"Document indexed · {safe_name}", f"{len(saved)} local text chunks; no original file retained.")
+    await manager.broadcast({"type": "knowledge_changed", "document_id": document_id})
+    await manager.broadcast({"type": "activity", "event": event})
+    return {"document": {"id": document_id, "filename": safe_name, "chunks": len(saved), "created_at": saved[0]["created_at"]}}
+
+
+@router.delete("/knowledge/documents/{document_id}")
+async def delete_knowledge_document(document_id: str) -> dict[str, Any]:
+    if len(document_id) != 12 or any(char not in "0123456789abcdef" for char in document_id.lower()):
+        raise HTTPException(status_code=400, detail="Invalid document ID.")
+    rows = db.query("SELECT id FROM memories WHERE source LIKE ?", (f"doc:{document_id}:%",))
+    if not rows:
+        raise HTTPException(status_code=404, detail="Indexed document not found.")
+    for row in rows:
+        memory.delete(row["id"])
+    await manager.broadcast({"type": "knowledge_changed", "document_id": document_id})
+    return {"deleted": True, "chunks": len(rows)}
+
+
 @router.get("/memory/graph")
 async def memory_graph(limit: int = Query(default=60, ge=1, le=100)) -> dict[str, Any]:
     return memory.graph(limit)
@@ -763,6 +890,7 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
+        "schema_version": 1,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
@@ -776,6 +904,145 @@ async def export_data() -> dict[str, Any]:
         ],
         "note": "Provider API keys and the credential encryption key are intentionally excluded.",
     }
+
+
+@router.post("/import")
+async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Merge a versioned export safely; never restores secrets or executable history."""
+    try:
+        encoded_size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
+    if encoded_size > 8_000_000:
+        raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) != 1:
+        raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
+
+    sessions_in = payload.get("sessions", [])
+    messages_in = payload.get("messages", [])
+    memories_in = payload.get("memories", [])
+    proposals_in = payload.get("proposals", [])
+    if not all(isinstance(items, list) for items in (sessions_in, messages_in, memories_in, proposals_in)):
+        raise HTTPException(status_code=400, detail="Export collections must be JSON arrays.")
+    if len(sessions_in) > 500 or len(messages_in) > 10_000 or len(memories_in) > 2_000 or len(proposals_in) > 200:
+        raise HTTPException(status_code=413, detail="Export exceeds import limits (500 sessions, 10,000 messages, 2,000 memories, 200 skills).")
+
+    # Validate the entire package before writing anything. Imported message/tool
+    # traces are not replayed: only plain user/assistant text is restored.
+    try:
+        session_entries: list[tuple[str, str]] = []
+        session_map: dict[str, str] = {}
+        for item in sessions_in:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise ValueError("Each session must have an ID and title.")
+            old_id = item["id"]
+            if old_id in session_map or len(old_id) > 100:
+                raise ValueError("Session IDs must be unique and under 100 characters.")
+            title = str(item.get("title") or "Imported conversation").strip()[:120] or "Imported conversation"
+            session_map[old_id] = uuid.uuid4().hex
+            session_entries.append((session_map[old_id], title))
+
+        clean_messages: list[tuple[str, str, str]] = []
+        skipped_messages = 0
+        for item in messages_in:
+            if not isinstance(item, dict):
+                raise ValueError("Messages must be JSON objects.")
+            role = item.get("role")
+            old_session_id = item.get("session_id")
+            content = item.get("content", "")
+            if role not in {"user", "assistant"}:
+                skipped_messages += 1
+                continue
+            if old_session_id not in session_map:
+                skipped_messages += 1
+                continue
+            if not isinstance(content, str) or len(content) > 30_000:
+                raise ValueError("Imported message text must be at most 30,000 characters.")
+            if content.strip():
+                clean_messages.append((session_map[old_session_id], role, content))
+
+        clean_memories: list[tuple[str, list[str]]] = []
+        for item in memories_in:
+            if not isinstance(item, dict) or not isinstance(item.get("content"), str) or len(item["content"]) > 20_000:
+                raise ValueError("Each memory must contain up to 20,000 characters of text.")
+            tags = item.get("tags", [])
+            if not isinstance(tags, list) or len(tags) > 8 or any(not isinstance(tag, str) for tag in tags):
+                raise ValueError("Memory tags must be a list of at most eight strings.")
+            clean_memories.append((item["content"], tags))
+
+        clean_proposals: list[dict[str, Any]] = []
+        imported_names: set[str] = set()
+        for item in proposals_in:
+            if not isinstance(item, dict):
+                raise ValueError("Skill proposals must be JSON objects.")
+            clean = validate_proposal(
+                str(item.get("name") or ""), str(item.get("description") or ""),
+                str(item.get("instructions") or ""), item.get("allowed_tools", []),
+            )
+            if clean["name"] in imported_names:
+                continue
+            imported_names.add(clean["name"])
+            clean_proposals.append(clean)
+
+        incoming_settings = payload.get("settings", {})
+        if not isinstance(incoming_settings, dict):
+            raise ValueError("Settings must be a JSON object.")
+        safe_settings: dict[str, Any] = {}
+        for key in BOOLEAN_SETTINGS - {"provider_failover"}:
+            if key in incoming_settings and isinstance(incoming_settings[key], bool):
+                safe_settings[key] = incoming_settings[key]
+        for key in {"assistant_name", "user_name", "persona", "timezone"}:
+            value = incoming_settings.get(key)
+            if isinstance(value, str):
+                value = value.strip()
+                if len(value) <= (1200 if key == "persona" else 60) and value:
+                    safe_settings[key] = value
+        if "timezone" in safe_settings:
+            ZoneInfo(safe_settings["timezone"])
+    except (ValueError, TypeError, ZoneInfoNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=f"Export validation failed: {exc}") from exc
+
+    created_sessions: list[str] = []
+    created_memories: list[str] = []
+    created_proposals: list[str] = []
+    try:
+        now = utc_now()
+        for session_id, title in session_entries:
+            db.execute("INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?, ?, ?, ?)", (session_id, title, now, now))
+            created_sessions.append(session_id)
+        for session_id, role, content in clean_messages:
+            runtime._store_message(session_id, role, content, metadata={"imported": True})
+        for content, tags in clean_memories:
+            item = memory.add(content, tags, source="import")
+            created_memories.append(item["id"])
+        imported_skills = 0
+        for item in clean_proposals:
+            try:
+                proposal = proposals.create(item["name"], item["description"], item["instructions"], item["allowed_tools"], source="manual")
+            except ValueError as exc:
+                if "already exists" in str(exc):
+                    continue
+                raise
+            created_proposals.append(proposal["id"])
+            imported_skills += 1
+        if safe_settings:
+            db.set_settings(safe_settings)
+    except Exception as exc:
+        for proposal_id in created_proposals:
+            db.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
+        for memory_id in created_memories:
+            memory.delete(memory_id)
+        for session_id in created_sessions:
+            db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        if isinstance(exc, (ValueError, TypeError)):
+            raise HTTPException(status_code=400, detail=f"Import was rolled back: {exc}") from exc
+        raise
+
+    imported = {"sessions": len(created_sessions), "messages": len(clean_messages), "memories": len(created_memories), "skills_pending_review": imported_skills, "messages_skipped": skipped_messages}
+    event = db.add_event("data_imported", "Local data imported", json.dumps(imported))
+    await manager.broadcast({"type": "data_imported", "counts": imported})
+    await manager.broadcast({"type": "activity", "event": event})
+    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, and active skill status were not imported. Skills were added as pending review."}
 
 
 app.include_router(router)
