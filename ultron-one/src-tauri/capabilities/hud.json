@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "hud-native",
+  "description": "Restricted floating-HUD runtime and window controls",
+  "windows": ["hud"],
+  "permissions": [
+    "core:default",
+    "allow-hud-native"
+  ]
+}

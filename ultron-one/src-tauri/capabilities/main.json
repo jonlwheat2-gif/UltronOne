@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-native",
+  "description": "Main-window runtime, tray, autostart, and notification controls",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-main-native"
+  ]
+}

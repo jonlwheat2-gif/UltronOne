@@ -1,0 +1,162 @@
+export type Page = 'chat' | 'desktop' | 'memory' | 'evolution' | 'providers' | 'settings'
+export type CoreState = 'idle' | 'thinking' | 'acting' | 'responding'
+export type ConnectionState = 'connecting' | 'online' | 'offline'
+
+export interface Session {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count?: number
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export interface Message {
+  id: string
+  session_id: string
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string
+  tool_calls?: ToolCall[] | null
+  tool_call_id?: string | null
+  name?: string | null
+  metadata: Record<string, any>
+  created_at: string
+}
+
+export interface Provider {
+  id: string
+  name: string
+  kind: 'demo' | 'openai' | 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama'
+  base_url: string
+  model: string
+  key_hint: string
+  has_key: boolean
+  enabled: boolean
+  active: boolean
+  created_at: string
+  demo?: boolean
+}
+
+export interface MemoryItem {
+  id: string
+  content: string
+  tags: string[]
+  source: string
+  created_at: string
+  updated_at: string
+  score?: number
+}
+
+export interface MemoryGraph {
+  nodes: Array<{ id: string; label: string; group: string; created_at: string }>
+  links: Array<{ source: string; target: string; relation: string; weight: number }>
+}
+
+export interface Proposal {
+  id: string
+  name: string
+  description: string
+  instructions: string
+  allowed_tools: string[]
+  status: 'pending' | 'active' | 'rejected' | 'archived'
+  source: 'agent' | 'manual'
+  version: number
+  created_at: string
+  reviewed_at: string | null
+}
+
+export interface Capability {
+  name: string
+  description: string
+  parameters: Record<string, any>
+  dynamic: boolean
+  status: 'built-in' | 'skill'
+}
+
+export interface Settings {
+  active_provider: string
+  assistant_name: string
+  user_name: string
+  persona: string
+  timezone: string
+  auto_memory: boolean
+  memory_retrieval: boolean
+  self_evolution: boolean
+  proactive_suggestions: boolean
+  voice_replies: boolean
+}
+
+export interface ActivityEvent {
+  id: number
+  run_id: string | null
+  session_id: string | null
+  type: string
+  title: string
+  detail: string
+  created_at: string
+}
+
+export interface Stats {
+  memory: { memories: number; connections: number; latest: string | null }
+  proposals: { pending: number; active: number; rejected: number; archived: number }
+  capabilities: number
+  sessions: number
+  runs: Record<string, number>
+  active_provider: string
+}
+
+export interface DesktopFeature {
+  id: string
+  name: string
+  category: string
+  description: string
+  source: 'openultron' | 'ultron' | 'shared'
+  status: 'ready' | 'partial' | 'planned'
+  risk: 'low' | 'medium' | 'high' | 'privacy'
+  runtime: 'core' | 'python' | 'tauri' | 'integration'
+  enabled: boolean
+  available: boolean
+  controllable: boolean
+  native_shell_required: boolean
+  approval_required: boolean
+  dependency?: string
+  notes?: string
+}
+
+export interface DesktopStatus {
+  platform: string
+  native_shell: boolean
+  python_version: string
+  features: DesktopFeature[]
+  counts: { ready: number; partial: number; planned: number; enabled: number; total: number }
+  voice: Record<string, any>
+  pilot: Record<string, any>
+}
+
+export interface Reminder {
+  id: string
+  title: string
+  kind: 'reminder' | 'timer'
+  due_at: string
+  created_at: string
+  status: 'scheduled' | 'delivered' | 'cancelled'
+}
+
+export interface NativeRuntimeStatus {
+  ready: boolean
+  port: number
+  pid: number | null
+  mode: 'development' | 'packaged'
+  shortcutReady: boolean
+  trayReady: boolean
+}
+
+export interface WSEvent {
+  type: string
+  [key: string]: any
+}

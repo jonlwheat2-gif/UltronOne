@@ -1,0 +1,16 @@
+-r requirements.txt
+psutil>=5.9,<8
+pyinstaller>=6.10,<7
+Pillow>=10,<13
+
+# Install these only for the corresponding opt-in native modules on Windows:
+# pywinauto>=0.6,<1       # Pilot / UI Automation
+# pyperclip>=1.9,<2       # Clipboard
+# send2trash>=1.8,<2      # Recoverable file deletion
+# faster-whisper>=1.0,<2  # Offline STT
+# sounddevice>=0.5,<1     # Microphone / speakers
+# openwakeword>=0.6,<1    # Offline wake word
+# mss>=9,<11              # Screen capture
+# pytesseract>=0.3,<1     # Local OCR (also requires Tesseract)
+# opencv-python>=4.8,<5   # Opt-in camera modules
+# playwright>=1.40,<2     # Browser automation

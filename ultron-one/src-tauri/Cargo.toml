@@ -1,0 +1,36 @@
+[package]
+name = "ultron-one-desktop"
+version = "0.1.0"
+description = "ULTRON ONE native desktop shell and local runtime supervisor"
+authors = ["ULTRON ONE contributors"]
+edition = "2021"
+rust-version = "1.90"
+# The owner has not confirmed a license for newly merged source.
+# See ../THIRD_PARTY_NOTICES.md before distribution.
+publish = false
+
+[lib]
+name = "ultron_one_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.2", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "=2.7.0"
+tauri-plugin-global-shortcut = "=2.4.1"
+tauri-plugin-notification = "=2.8.0"
+tauri-plugin-single-instance = "=2.5.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "=0.12.24", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["time", "sync"] }
+rand = "=0.8.5"
+hex = "=0.4.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
