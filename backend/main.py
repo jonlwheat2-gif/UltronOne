@@ -48,7 +48,7 @@ desktop = DesktopService(db)
 reminders = ReminderService(db)
 
 PROVIDER_KINDS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama"}
-BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies"}
+BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "provider_failover"}
 STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider"}
 
 

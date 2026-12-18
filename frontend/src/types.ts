@@ -89,6 +89,7 @@ export interface Settings {
   self_evolution: boolean
   proactive_suggestions: boolean
   voice_replies: boolean
+  provider_failover: boolean
 }
 
 export interface ActivityEvent {

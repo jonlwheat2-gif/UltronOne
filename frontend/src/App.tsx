@@ -47,7 +47,7 @@ const emptySettings: Settings = {
   active_provider: 'demo', assistant_name: 'Ultron', user_name: 'User',
   persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
   auto_memory: false, memory_retrieval: true, self_evolution: true,
-  proactive_suggestions: false, voice_replies: false,
+  proactive_suggestions: false, voice_replies: false, provider_failover: false,
 }
 
 const emptyStats: Stats = {

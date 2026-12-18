@@ -162,6 +162,7 @@ class AgentRuntime:
                     allow_memory_write=allow_memory_write,
                     depth=0,
                     persist=True,
+                    allow_failover=bool(provider_id is None and self.db.get_settings().get("provider_failover")),
                 )
             self.db.execute(
                 "UPDATE runs SET status = 'completed', completed_at = ? WHERE id = ?",
@@ -329,6 +330,7 @@ Tool and safety rules:
         depth: int,
         persist: bool,
         skill_name: str | None = None,
+        allow_failover: bool = False,
     ) -> dict[str, Any]:
         working = list(messages)
         tools = self.tools.definitions(allowed=allowed_tools)
@@ -348,7 +350,55 @@ Tool and safety rules:
                     "skill": skill_name,
                 }
             )
-            response = await adapter.complete(working, tools)
+            try:
+                response = await adapter.complete(working, tools)
+            except ProviderError as primary_error:
+                if config.api_key:
+                    primary_error = ProviderError(str(primary_error).replace(config.api_key, "••••"))
+                # Fail over only before the first tool call. This avoids repeating
+                # side effects after the agent has started acting on the user's behalf.
+                if not (allow_failover and depth == 0 and step == 0):
+                    raise
+                selected_id = str(self.db.get_settings().get("active_provider") or config.id)
+                candidates = self.db.query(
+                    "SELECT * FROM providers WHERE enabled = 1 AND id != ? ORDER BY created_at ASC",
+                    (selected_id,),
+                )
+                last_error = primary_error
+                for row in candidates:
+                    candidate_config = config_from_row(row, self.vault)
+                    candidate_adapter = adapter_for(candidate_config)
+                    try:
+                        response = await candidate_adapter.complete(working, tools)
+                    except ProviderError as fallback_error:
+                        last_error = ProviderError(
+                            str(fallback_error).replace(candidate_config.api_key, "••••")
+                            if candidate_config.api_key else str(fallback_error)
+                        )
+                        continue
+                    config, adapter = candidate_config, candidate_adapter
+                    self.db.execute(
+                        "UPDATE runs SET provider = ?, model = ? WHERE id = ?",
+                        (config.name, config.model, run_id),
+                    )
+                    await emit({
+                        "type": "provider_fallback",
+                        "run_id": run_id,
+                        "session_id": session_id,
+                        "provider": {"id": config.id, "name": config.name, "model": config.model},
+                        "message": f"Primary provider failed before tools ran; continuing with {config.name}.",
+                    })
+                    await self._activity(
+                        emit, run_id, session_id, "provider_fallback",
+                        f"Provider fallback · {config.name}",
+                        "The primary provider failed before any tools were executed.",
+                    )
+                    break
+                else:
+                    message = str(last_error)
+                    if config.api_key:
+                        message = message.replace(config.api_key, "••••")
+                    raise ProviderError(message) from primary_error
             self._accumulate_usage(usage_total, response.usage)
             calls = [message_from_call(call) for call in response.tool_calls]
             assistant: dict[str, Any] = {
