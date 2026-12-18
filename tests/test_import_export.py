@@ -62,3 +62,60 @@ def test_import_rejects_bad_schema_and_invalid_proposals_without_partial_writes(
     })
     assert invalid.status_code == 400
     assert len(client.get("/api/sessions").json()["sessions"]) == before
+
+
+def test_version_four_import_never_restores_memory_state_or_automation(client: TestClient) -> None:
+    content = "Version four import must remain neutral unique pherion"
+    other_content = "Completely separate zebra quotient"
+    original_curation = main.db.get_settings()["memory_curation"]
+    response = client.post("/api/import", json={
+        "product": "ULTRON ONE",
+        "schema_version": 4,
+        "memories": [{
+            "id": "old-memory", "content": content, "tags": [],
+            "trust": "trusted", "reinforcement": 5.0,
+            "feedback_count": 9, "feedback_signal": "helpful",
+        }, {
+            "id": "other-memory", "content": other_content, "tags": [], "trust": "trusted",
+        }],
+        "memory_edges": [{
+            "source_id": "old-memory", "target_id": "other-memory",
+            "relation": "related", "weight": 1.0,
+        }],
+        "settings": {"memory_curation": True},
+        "memory_curation": [{
+            "id": "audit-only-proposal", "kind": "forget", "status": "applied",
+            "revision": "0" * 64, "targets": [{"id": "old-memory", "content": content}],
+        }],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["imported"]["memory_curation_skipped"] == 1
+    assert response.json()["imported"]["memory_edges_skipped"] == 1
+    restored_items = client.get("/api/memories").json()["memories"]
+    restored = next(item for item in restored_items if item["content"] == content)
+    other_restored = next(item for item in restored_items if item["content"] == other_content)
+    try:
+        assert restored["trust"] == "auto"
+        assert restored["recallable"] is False
+        assert restored["reinforcement"] == 0
+        assert restored["feedback_count"] == 0
+        assert restored["feedback_signal"] == ""
+        assert other_restored["trust"] == "auto"
+        assert main.db.get_settings()["memory_curation"] == original_curation
+        placeholders = ",".join("?" for _ in (restored["id"], other_restored["id"]))
+        assert main.db.query(
+            f"SELECT * FROM memory_edges WHERE relation = 'related' "
+            f"AND (source_id IN ({placeholders}) OR target_id IN ({placeholders}))",
+            (restored["id"], other_restored["id"], restored["id"], other_restored["id"]),
+        ) == []
+        assert all(
+            item["id"] != "audit-only-proposal"
+            for item in client.get("/api/memory/curation").json()["proposals"]
+        )
+        exported = client.get("/api/export").json()
+        assert exported["schema_version"] == 4
+        assert "memory_curation" in exported
+        assert "memory_edges" not in exported
+    finally:
+        client.delete(f"/api/memories/{restored['id']}")
+        client.delete(f"/api/memories/{other_restored['id']}")

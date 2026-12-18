@@ -54,6 +54,14 @@ class DataLifecycle:
                     (cutoff,),
                 ).fetchall())
                 ids = [row["id"] for row in rows]
+                if ids:
+                    placeholders = ",".join("?" for _ in ids)
+                    conn.execute(
+                        "DELETE FROM memory_proposals WHERE id IN ("
+                        "SELECT proposal_id FROM memory_proposal_targets "
+                        f"WHERE memory_id IN ({placeholders}))",
+                        tuple(ids),
+                    )
                 conn.executemany("DELETE FROM memory_edges WHERE source_id = ? OR target_id = ?", ((item, item) for item in ids))
                 conn.executemany("DELETE FROM memories_fts WHERE id = ?", ((item,) for item in ids))
                 conn.executemany("DELETE FROM memories WHERE id = ?", ((item,) for item in ids))
@@ -74,6 +82,11 @@ class DataLifecycle:
             elif scope in {"memories", "documents"}:
                 where = "" if scope == "memories" else " WHERE source LIKE 'doc:%'"
                 removed["memories"] = conn.execute(f"SELECT COUNT(*) FROM memories{where}").fetchone()[0]
+                conn.execute(
+                    "DELETE FROM memory_proposals WHERE id IN ("
+                    "SELECT proposal_id FROM memory_proposal_targets WHERE memory_id IN "
+                    f"(SELECT id FROM memories{where}))"
+                )
                 conn.execute(
                     f"DELETE FROM memory_edges WHERE source_id IN (SELECT id FROM memories{where}) "
                     f"OR target_id IN (SELECT id FROM memories{where})"
@@ -106,6 +119,7 @@ class DataLifecycle:
             "messages",
             "runs",
             "memories",
+            "memory_proposals",
             "providers",
             "proposals",
             "reminders",
@@ -120,7 +134,8 @@ class DataLifecycle:
             # reset remains correct if a legacy database has incomplete indexes.
             for table in (
                 "events", "reminders", "desktop_features", "proposals", "runs",
-                "messages", "sessions", "memory_edges", "memories_fts", "memories",
+                "messages", "sessions", "memory_proposal_targets", "memory_proposals",
+                "memory_edges", "memories_fts", "memories",
                 "providers", "settings",
             ):
                 conn.execute(f"DELETE FROM {table}")

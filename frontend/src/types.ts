@@ -56,7 +56,36 @@ export interface MemoryItem {
   created_at: string
   updated_at: string
   last_used_at?: string | null
+  reinforcement: number
+  feedback_count: number
+  feedback_signal: '' | 'helpful' | 'not_helpful'
+  last_feedback_at?: string | null
   score?: number
+  hop?: number
+  root_id?: string
+  relation?: string | null
+  graph_weight?: number | null
+}
+
+export interface MemoryCurationProposal {
+  id: string
+  kind: 'link' | 'deduplicate' | 'forget'
+  status: 'pending' | 'applied' | 'rejected'
+  reason: string
+  weight: number
+  revision: string
+  current_revision: string
+  stale: boolean
+  created_at: string
+  reviewed_at: string | null
+  targets: Array<{
+    id: string
+    content: string
+    source: string
+    trust: string
+    reinforcement: number
+    feedback_signal: '' | 'helpful' | 'not_helpful'
+  }>
 }
 
 export interface KnowledgeDocument {
@@ -67,6 +96,11 @@ export interface KnowledgeDocument {
   quarantined_chunks: number
   review_required: boolean
   created_at: string
+  revision: string
+}
+
+export interface KnowledgeDocumentDetail extends KnowledgeDocument {
+  items: Array<{ id: string; content: string; trust: string }>
 }
 
 export interface MemoryGraph {
@@ -102,6 +136,7 @@ export interface Settings {
   persona: string
   timezone: string
   auto_memory: boolean
+  memory_curation: boolean
   memory_retrieval: boolean
   self_evolution: boolean
   proactive_suggestions: boolean

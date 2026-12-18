@@ -45,7 +45,8 @@ from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
 from .desktop.weather import forecast
 from .evolution import ProposalStore, validate_proposal
-from .memory import MemoryStore
+from .memory import MemoryStore, document_revision
+from .memory_curation import MemoryCurator
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
 from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
@@ -57,17 +58,18 @@ from .tools import ToolRegistry
 db = Database()
 vault = CredentialVault()
 memory = MemoryStore(db)
+curator = MemoryCurator(db, memory)
 proposals = ProposalStore(db)
 tools = ToolRegistry(db, memory, proposals)
 proposals.on_activate = tools.activate
 proposals.on_deactivate = tools.deactivate
-runtime = AgentRuntime(db, memory, proposals, tools, vault)
+runtime = AgentRuntime(db, memory, proposals, tools, vault, curator)
 desktop = DesktopService(db)
 reminders = ReminderService(db)
 data_lifecycle = DataLifecycle(db)
 
 PROVIDER_KINDS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama"}
-BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "voice_push_to_talk", "provider_failover"}
+BOOLEAN_SETTINGS = {"auto_memory", "memory_curation", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "voice_push_to_talk", "provider_failover"}
 STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider", "voice_input_language", "voice_reply_voice"}
 INTEGER_SETTINGS = {"session_retention_days", "memory_retention_days"}
 FLOAT_SETTINGS = {"voice_reply_rate", "voice_reply_pitch"}
@@ -111,9 +113,28 @@ class MemoryReviewPayload(BaseModel):
         return value
 
 
+class MemoryFeedbackPayload(BaseModel):
+    signal: str = Field(min_length=1, max_length=20)
+    expected_content: str = Field(min_length=1, max_length=20_000)
+
+    @field_validator("signal")
+    @classmethod
+    def valid_signal(cls, value: str) -> str:
+        if value not in {"helpful", "not_helpful"}:
+            raise ValueError("Feedback must be helpful or not_helpful.")
+        return value
+
+
+class MemoryCurationReviewPayload(BaseModel):
+    approve: bool
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
 class DocumentReviewPayload(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     chunks: int = Field(ge=1, le=100)
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     confirmation: str = Field(min_length=1, max_length=32)
 
 
@@ -643,7 +664,7 @@ async def list_memories(query: str = "", limit: int = Query(default=100, ge=1, l
 @router.post("/memories", status_code=201)
 async def create_memory(payload: MemoryPayload) -> dict[str, Any]:
     try:
-        item = memory.add(payload.content, payload.tags, source="user", trust="trusted")
+        item = memory.add(payload.content, payload.tags, source="user", trust="auto")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     event = db.add_event("memory_created", "Memory saved locally", item["content"])
@@ -662,6 +683,60 @@ async def review_memory(memory_id: str, payload: MemoryReviewPayload) -> dict[st
         raise HTTPException(status_code=404, detail="Memory not found.")
     await manager.broadcast({"type": "memory_reviewed", "memory": item})
     return {"memory": item}
+
+
+@router.post("/memories/{memory_id}/feedback")
+async def feedback_memory(memory_id: str, payload: MemoryFeedbackPayload) -> dict[str, Any]:
+    try:
+        result = curator.feedback(memory_id, payload.signal, payload.expected_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    await manager.broadcast({"type": "memory_feedback", "memory": result["memory"]})
+    if result["proposal"]:
+        await manager.broadcast({
+            "type": "memory_curation_changed", "proposal": result["proposal"],
+        })
+    return result
+
+
+@router.get("/memory/curation")
+async def list_memory_curation() -> dict[str, Any]:
+    items = curator.list()
+    return {
+        "proposals": items,
+        "pending": db.query_one(
+            "SELECT COUNT(*) AS count FROM memory_proposals WHERE status = 'pending'"
+        )["count"],
+        "policy": "local_suggestions_only",
+    }
+
+
+@router.post("/memory/curation/organize")
+async def organize_memory() -> dict[str, Any]:
+    try:
+        created = curator.organize(limit=20)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for proposal in created:
+        await manager.broadcast({"type": "memory_curation_changed", "proposal": proposal})
+    return {"proposals": created, "created": len(created), "applied": 0}
+
+
+@router.post("/memory/curation/{proposal_id}/review")
+async def review_memory_curation(proposal_id: str, payload: MemoryCurationReviewPayload) -> dict[str, Any]:
+    try:
+        proposal = curator.review(
+            proposal_id, payload.approve, payload.expected_revision, payload.confirmation
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Memory curation proposal not found.")
+    await manager.broadcast({"type": "memory_curation_changed", "proposal": proposal})
+    await manager.broadcast({"type": "memory_changed", "proposal_id": proposal_id})
+    return {"proposal": proposal}
 
 
 @router.delete("/memories/{memory_id}")
@@ -684,6 +759,12 @@ async def list_knowledge_documents() -> dict[str, Any]:
     for row in rows:
         parts = str(row["source"]).split(":", 2)
         if len(parts) == 3:
+            chunk_rows = db.query(
+                "SELECT id, content FROM memories WHERE source = ? ORDER BY id", (row["source"],)
+            )
+            revision = document_revision(
+                parts[1], parts[2], [(chunk["id"], chunk["content"]) for chunk in chunk_rows]
+            )
             documents.append({
                 "id": parts[1],
                 "filename": parts[2],
@@ -692,8 +773,47 @@ async def list_knowledge_documents() -> dict[str, Any]:
                 "quarantined_chunks": int(row["quarantined_chunks"] or 0),
                 "review_required": int(row["trusted_chunks"] or 0) != int(row["chunks"]),
                 "created_at": row["created_at"],
+                "revision": revision,
             })
     return {"documents": documents}
+
+
+@router.get("/knowledge/documents/{document_id}")
+async def get_knowledge_document(document_id: str) -> dict[str, Any]:
+    if len(document_id) != 12 or any(char not in "0123456789abcdef" for char in document_id.lower()):
+        raise HTTPException(status_code=400, detail="Invalid document ID.")
+    rows = db.query(
+        "SELECT id, source, content, trust, created_at FROM memories "
+        "WHERE source LIKE ? ORDER BY id",
+        (f"doc:{document_id}:%",),
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Indexed document not found.")
+    sources = {row["source"] for row in rows}
+    if len(sources) != 1:
+        raise HTTPException(status_code=400, detail="Indexed document metadata is inconsistent.")
+    parts = str(rows[0]["source"]).split(":", 2)
+    if len(parts) != 3:
+        raise HTTPException(status_code=400, detail="Indexed document metadata is invalid.")
+    filename = parts[2]
+    revision = document_revision(
+        document_id, filename, [(row["id"], row["content"]) for row in rows]
+    )
+    trusted = sum(row["trust"] == "trusted" for row in rows)
+    return {"document": {
+        "id": document_id,
+        "filename": filename,
+        "chunks": len(rows),
+        "trusted_chunks": trusted,
+        "quarantined_chunks": sum(row["trust"] == "untrusted" for row in rows),
+        "review_required": trusted != len(rows),
+        "created_at": min(row["created_at"] for row in rows),
+        "revision": revision,
+        "items": [
+            {"id": row["id"], "content": row["content"], "trust": row["trust"]}
+            for row in rows
+        ],
+    }}
 
 
 @router.post("/knowledge/documents", status_code=201)
@@ -830,7 +950,17 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
     event = db.add_event("document_indexed", f"Document indexed · {safe_name}", f"{len(saved)} local text chunks; no original file retained.")
     await manager.broadcast({"type": "knowledge_changed", "document_id": document_id})
     await manager.broadcast({"type": "activity", "event": event})
-    return {"document": {"id": document_id, "filename": safe_name, "chunks": len(saved), "created_at": saved[0]["created_at"]}}
+    revision = document_revision(
+        document_id, safe_name, [(item["id"], item["content"]) for item in saved]
+    )
+    trusted = sum(item["trust"] == "trusted" for item in saved)
+    return {"document": {
+        "id": document_id, "filename": safe_name, "chunks": len(saved),
+        "trusted_chunks": trusted,
+        "quarantined_chunks": sum(item["trust"] == "untrusted" for item in saved),
+        "review_required": trusted != len(saved),
+        "created_at": saved[0]["created_at"], "revision": revision,
+    }}
 
 
 @router.post("/knowledge/documents/{document_id}/review")
@@ -838,7 +968,9 @@ async def review_knowledge_document(document_id: str, payload: DocumentReviewPay
     if len(document_id) != 12 or any(char not in "0123456789abcdef" for char in document_id.lower()):
         raise HTTPException(status_code=400, detail="Invalid document ID.")
     try:
-        reviewed = memory.review_document(document_id, payload.filename, payload.chunks, payload.confirmation)
+        reviewed = memory.review_document(
+            document_id, payload.filename, payload.chunks, payload.revision, payload.confirmation
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not reviewed:
@@ -1135,19 +1267,20 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
-        "schema_version": 3,
+        "schema_version": 4,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
         "messages": messages,
         "memories": memory.list(500),
+        "memory_curation": curator.list(200),
         "proposals": proposals.list(),
         "settings": db.get_settings(),
         "providers": [
             {key: value for key, value in public_provider(row, "").items() if key != "active"}
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys and the credential encryption key are intentionally excluded.",
+        "note": "Provider API keys, the credential encryption key, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are audit data only and are never restored by import.",
     }
 
 
@@ -1160,17 +1293,19 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
     if encoded_size > 8_000_000:
         raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
-    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3}:
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3, 4}:
         raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
 
     sessions_in = payload.get("sessions", [])
     messages_in = payload.get("messages", [])
     memories_in = payload.get("memories", [])
+    memory_curation_in = payload.get("memory_curation", [])
+    memory_edges_in = payload.get("memory_edges", [])
     proposals_in = payload.get("proposals", [])
-    if not all(isinstance(items, list) for items in (sessions_in, messages_in, memories_in, proposals_in)):
+    if not all(isinstance(items, list) for items in (sessions_in, messages_in, memories_in, memory_curation_in, memory_edges_in, proposals_in)):
         raise HTTPException(status_code=400, detail="Export collections must be JSON arrays.")
-    if len(sessions_in) > 500 or len(messages_in) > 10_000 or len(memories_in) > 2_000 or len(proposals_in) > 200:
-        raise HTTPException(status_code=413, detail="Export exceeds import limits (500 sessions, 10,000 messages, 2,000 memories, 200 skills).")
+    if len(sessions_in) > 500 or len(messages_in) > 10_000 or len(memories_in) > 2_000 or len(memory_curation_in) > 200 or len(memory_edges_in) > 500 or len(proposals_in) > 200:
+        raise HTTPException(status_code=413, detail="Export exceeds import limits (500 sessions, 10,000 messages, 2,000 memories, 200 curation records, 500 graph edges, 200 skills).")
 
     # Validate the entire package before writing anything. Imported message/tool
     # traces are not replayed: only plain user/assistant text is restored.
@@ -1233,7 +1368,9 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         if not isinstance(incoming_settings, dict):
             raise ValueError("Settings must be a JSON object.")
         safe_settings: dict[str, Any] = {}
-        for key in BOOLEAN_SETTINGS - {"provider_failover"}:
+        # Automation and failover are local user choices, not portable data.
+        # In particular, an import must not silently enable post-run organizing.
+        for key in BOOLEAN_SETTINGS - {"provider_failover", "memory_curation"}:
             if key in incoming_settings and isinstance(incoming_settings[key], bool):
                 safe_settings[key] = incoming_settings[key]
         for key in {"assistant_name", "user_name", "persona", "timezone"}:
@@ -1286,10 +1423,14 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise
 
     imported = {"sessions": len(created_sessions), "messages": len(clean_messages), "memories": len(created_memories), "skills_pending_review": imported_skills, "messages_skipped": skipped_messages}
+    if memory_curation_in:
+        imported["memory_curation_skipped"] = len(memory_curation_in)
+    if memory_edges_in:
+        imported["memory_edges_skipped"] = len(memory_edges_in)
     event = db.add_event("data_imported", "Local data imported", json.dumps(imported))
     await manager.broadcast({"type": "data_imported", "counts": imported})
     await manager.broadcast({"type": "activity", "event": event})
-    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, and active skill status were not imported. Skills were added as pending review."}
+    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, active skill status, memory trust, feedback, curation history, graph edges, and the automatic-organizer setting were not imported. Memories and skills were added as pending review; only fresh non-traversable lexical candidates may be computed locally."}
 
 
 app.include_router(router)

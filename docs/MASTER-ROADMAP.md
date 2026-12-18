@@ -1,6 +1,6 @@
 # ULTRON ONE — Master implementation plan
 
-**Purpose:** one consolidated gap analysis for the next complete implementation phase. This plan is based on the current root-level codebase, its 86-entry implementation catalog, the inspected OpenUltron and AbuZar-Ansarii/Ultron repositories, and the validation evidence recorded in `docs/VALIDATION.md`. `docs/FULL-FEATURE-INTEGRATION.md` is the broader target map for every discovered reference capability, including connectors, channels, engines, and developer-platform subsystems not yet represented in the implementation catalog. These are plans, not claims that upstream README capabilities work here.
+**Purpose:** one consolidated gap analysis for the next complete implementation phase. This plan is based on the current root-level codebase, its 87-entry implementation catalog, the inspected OpenUltron and AbuZar-Ansarii/Ultron repositories, and the validation evidence recorded in `docs/VALIDATION.md`. `docs/FULL-FEATURE-INTEGRATION.md` is the broader target map for every discovered reference capability, including connectors, channels, engines, and developer-platform subsystems not yet represented in the implementation catalog. These are plans, not claims that upstream README capabilities work here.
 
 ## 1. Current baseline
 
@@ -8,7 +8,7 @@ The current application is a personal, local-first desktop agent with a React/Vi
 
 Provider setup supports manual model IDs and discovered IDs. Opt-in provider failover was merged in PR #4: it retries another saved provider only when the active provider fails before any tool executes; it is disabled by default and does not apply to manually chosen providers.
 
-At the current catalog snapshot: **86 capabilities — 11 ready, 18 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
+At the current catalog snapshot: **87 capabilities — 11 ready, 19 partial, 57 planned.** “Ready” describes the narrow implementation in this repository, not parity with either upstream project. Linux tests and frontend builds do not establish Windows desktop readiness. The source-only native app has not yet been proven as a signed or installable Windows release.
 
 ## 2. Research findings from the reference projects
 
@@ -56,9 +56,11 @@ These changes do not satisfy the clean-machine/native exit criteria. Catalog cou
 
 The user-selected target is all discovered capabilities from both references, delivered through the waves in `docs/FULL-FEATURE-INTEGRATION.md`. The first capability slice adds validated voice settings, editable interim/final transcripts, click and hold-to-talk modes, dictation language, browser voice/rate/pitch selection, stale-session protection, interruptible replies, permission/network error messages, and explicit vendor-processing disclosure. It does not record dictation audio or send transcripts automatically. The npm development/preview scripts no longer override Vite's loopback-only host, and root `npm test` now runs backend and frontend tests.
 
-Current evidence is **101 backend tests plus 11 frontend tests**, TypeScript/Vite production build, Ruff, compileall, and zero known npm vulnerabilities at check time. Browser voice remains **partial**: no real microphone, browser-vendor recognition, speech output, interactive UI, or Windows hardware test has occurred. Native offline STT/TTS, wake word, and Voice ID remain planned.
+Current evidence is **114 backend tests plus 11 frontend tests**, TypeScript/Vite production build, Ruff, compileall, and zero known npm vulnerabilities at check time. Browser voice remains **partial**: no real microphone, browser-vendor recognition, speech output, interactive UI, or Windows hardware test has occurred. Native offline STT/TTS, wake word, and Voice ID remain planned.
 
-The following memory slice adds schema-v3 provenance (`trusted`, `auto`/pending, and `untrusted`/quarantined), fail-closed legacy migration, exact-content and exact-document typed review, an inline native-friendly review panel, and a separate trusted-only recall path for agent prompts, memory tools, and deterministic demo recall. Local inspection still searches all rows and does not update retention usage. Agent-derived, imported, legacy, and new document rows require review; narrow heuristic risk flags can quarantine text but are not a complete injection defense. Export schema v3 never restores trust on import. Memory trust remains **partial** pending interactive/native review and real provider-egress validation. The catalog is therefore **86 entries: 11 ready / 18 partial / 57 planned**, not a parity claim.
+The memory slice now uses atomic database schema v4. Provenance (`trusted`, `auto`/pending, and `untrusted`/quarantined), fail-closed demotion of every pre-v3 row, exact-content and SHA-256 document-revision review, and separate trusted-only recall are covered by migration failure, stale-content, same-count document-edit, and unknown-tier regressions. New manual, demo, agent, import, legacy, and document rows all start pending; local inspection remains available without updating model-use timestamps. Narrow heuristic risk flags can quarantine text but are not a complete injection defense.
+
+Agentic memory behavior is real but review-gated: idempotent helpful/not-helpful feedback adjusts bounded ranking without changing trust; an opt-in post-run or on-demand local organizer creates persistent link, exact-deduplicate, and forget suggestions; and typed review bound to exact target content, trust, and feedback applies or dismisses them. Link approval promotes a lexical candidate to an approved relation, deduplicate/forget quarantine rather than delete, and pending suggestions are capped at 200. Model recall traverses only approved relations between trusted rows, with a total-result cap and maximum depth two. Export schema v4 includes curation history for audit but import never restores trust, feedback, curation state, graph edges, or the automatic-organizer opt-in; only fresh non-traversable lexical candidates may be computed. Memory trust and curation remain **partial** pending interactive/native review and real provider-egress validation. The catalog is **87 entries: 11 ready / 19 partial / 57 planned**, not a parity claim.
 
 ### B. Provider and model independence — core product requirement
 
@@ -84,9 +86,9 @@ The following memory slice adds schema-v3 provenance (`trusted`, `auto`/pending,
 
 ### D. Memory and knowledge ingestion
 
-1. **Memory correctness and controls.** Inspect/edit/delete/dedupe memories, show source/provenance and created/last-used dates, retention controls, explicit versus inferred writes, and “do not remember” semantics.
+1. **Memory correctness and controls.** Complete memory editing and explicit “do not remember” semantics. The current build supports inspection/deletion, source/provenance and usage dates, retention controls, explicit versus inferred pending writes, feedback, and review-gated dedupe/forget suggestions.
 2. **Search quality.** Add hybrid lexical + embeddings retrieval behind user-selectable local/remote embedding providers; local-only default for private data; chunking, ranking, citations, and measured retrieval evals.
-3. **Knowledge graph.** Schema/migrations for entities/edges, source-linked relations, bounded multi-hop retrieval, conflict/recency handling, and graph view. Do not imply “infinite” memory; disclose limits and allow full wipe.
+3. **Knowledge graph.** Extend the current schema-v4 candidate/approved edges and bounded two-hop trusted retrieval with conflict/recency handling, measured retrieval evals, and richer source-linked relations. Do not imply “infinite” memory; disclose limits and allow full wipe.
 4. **Documents/workspace RAG.** User-selected files/folders only, visible indexing scope, supported formats, progress/cancel/delete, path traversal/symlink protections, prompt-injection treatment, and references back to source pages/lines. No background whole-disk scanning.
 5. **Encrypted memory option.** At-rest DB encryption or field-level encryption with key lifecycle/recovery documentation; backups remain user-controlled.
 

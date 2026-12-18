@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS memories (
     trust TEXT NOT NULL DEFAULT 'auto',
     trust_reason TEXT NOT NULL DEFAULT '',
     reviewed_at TEXT,
+    reinforcement REAL NOT NULL DEFAULT 0,
+    feedback_count INTEGER NOT NULL DEFAULT 0,
+    feedback_signal TEXT NOT NULL DEFAULT '',
+    last_feedback_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_used_at TEXT
@@ -91,6 +95,27 @@ CREATE TABLE IF NOT EXISTS memory_edges (
     weight REAL NOT NULL DEFAULT 1.0,
     created_at TEXT NOT NULL,
     UNIQUE(source_id, target_id, relation)
+);
+
+CREATE TABLE IF NOT EXISTS memory_proposals (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    target_count INTEGER NOT NULL,
+    weight REAL NOT NULL DEFAULT 1.0,
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memory_proposals_status ON memory_proposals(status, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_proposal_targets (
+    proposal_id TEXT NOT NULL REFERENCES memory_proposals(id) ON DELETE CASCADE,
+    memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(proposal_id, memory_id),
+    UNIQUE(proposal_id, position)
 );
 
 CREATE TABLE IF NOT EXISTS proposals (
@@ -156,9 +181,9 @@ class Database:
             # Never delete or overwrite a damaged database during startup. The
             # original remains available for forensic recovery or manual restore.
             raise RuntimeError(
-                f"The local database at {self.path} is damaged or unreadable. "
-                "The original file was preserved. Restore a known-good backup or "
-                "move the damaged file aside before starting a fresh runtime."
+                f"The local database at {self.path} could not be opened or migrated. "
+                "The original file was preserved and no data was intentionally deleted. "
+                "Restore a known-good backup or move the file aside before starting a fresh runtime."
             ) from exc
 
     @contextmanager
@@ -176,8 +201,24 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self.connect() as conn:
+            # sqlite3's legacy mode does not begin a transaction for SELECT or
+            # DDL. Acquire the write lock explicitly so validation and update
+            # are one atomic operation, including schema migrations.
+            conn.execute("BEGIN IMMEDIATE")
             with conn:
                 yield conn
+
+    @staticmethod
+    def _execute_schema(conn: sqlite3.Connection) -> None:
+        """Execute the static schema without executescript's implicit COMMIT."""
+        statement = ""
+        for line in SCHEMA.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            conn.execute(statement)
 
     def initialize(self) -> None:
         with self.transaction() as conn:
@@ -187,7 +228,7 @@ class Database:
                     f"Database schema {version} is newer than this runtime supports ({SCHEMA_VERSION}). "
                     "Upgrade ULTRON ONE before opening this data directory."
                 )
-            conn.executescript(SCHEMA)
+            self._execute_schema(conn)
             memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)")}
             if version < 2:
                 # Version 1 databases predate explicit network permission and
@@ -212,20 +253,41 @@ class Database:
                     conn.execute("ALTER TABLE memories ADD COLUMN trust_reason TEXT NOT NULL DEFAULT ''")
                 if "reviewed_at" not in memory_columns:
                     conn.execute("ALTER TABLE memories ADD COLUMN reviewed_at TEXT")
-                if not had_trust:
-                    conn.execute(
-                        "UPDATE memories SET trust = 'auto', trust_reason = 'legacy_unreviewed', reviewed_at = NULL"
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE memories SET trust = 'auto', trust_reason = 'legacy_unreviewed', reviewed_at = NULL "
-                        "WHERE trust IS NULL OR trust NOT IN ('trusted', 'auto', 'untrusted')"
-                    )
-                    conn.execute(
-                        "UPDATE memories SET trust_reason = 'legacy_unreviewed' "
-                        "WHERE trust_reason = '' AND reviewed_at IS NULL"
-                    )
+                # Even a syntactically valid pre-v3 `trusted` value is not
+                # evidence of user review. Demote every row unconditionally;
+                # reopening an already migrated v3 database does not repeat it.
+                conn.execute(
+                    "UPDATE memories SET trust = 'auto', trust_reason = 'legacy_unreviewed', reviewed_at = NULL"
+                )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_trust ON memories(trust)")
+            if version < 4:
+                # Pre-v4 word-overlap edges were never user-approved semantics.
+                # Preserve them as candidates, collapsing any duplicate pair
+                # safely before approved-only graph traversal is introduced.
+                conn.execute(
+                    "DELETE FROM memory_edges WHERE relation = 'related' AND EXISTS ("
+                    "SELECT 1 FROM memory_edges AS candidate "
+                    "WHERE candidate.source_id = memory_edges.source_id "
+                    "AND candidate.target_id = memory_edges.target_id "
+                    "AND candidate.relation = 'lexical_candidate')"
+                )
+                conn.execute(
+                    "UPDATE memory_edges SET relation = 'lexical_candidate' WHERE relation = 'related'"
+                )
+                # Feedback changes ranking only; it never grants trust or
+                # deletes a row. Curation proposals remain separate pending
+                # records with exact, ordered targets.
+                current_memory_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(memories)")
+                }
+                if "reinforcement" not in current_memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN reinforcement REAL NOT NULL DEFAULT 0")
+                if "feedback_count" not in current_memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN feedback_count INTEGER NOT NULL DEFAULT 0")
+                if "feedback_signal" not in current_memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN feedback_signal TEXT NOT NULL DEFAULT ''")
+                if "last_feedback_at" not in current_memory_columns:
+                    conn.execute("ALTER TABLE memories ADD COLUMN last_feedback_at TEXT")
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for migration in range(1, SCHEMA_VERSION + 1):

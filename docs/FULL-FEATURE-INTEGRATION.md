@@ -75,7 +75,7 @@ All 54 action files are accounted for. “Clean-room” means use the capability
 | `self_evolution.py` | W5 | Clean-room declarative, reviewed, versioned skills; no arbitrary Python synthesis/hot-load |
 | `chronos_predictive.py`, `background_monitor.py`, `proactive.py` | W3/W8 | Opt-in local signals and suggestions; no automatic power-plan, memory-cleaning, or setting changes |
 | `gesture_control.py` | W8 | Explicit camera session, local processing, visible indicator, non-camera fallback |
-| `cerebro_memory.py`, `workspace_recall.py` | W2 | Extend local graph/recall with provenance, quarantine, citations, multi-hop bounds and evals |
+| `cerebro_memory.py`, `workspace_recall.py` | W2 | Local provenance/quarantine, candidate/approved edges, and bounded two-hop trusted recall now have a clean-room slice; citations, conflict handling, semantic embeddings, and measured evals remain |
 | `iot_overlord.py` | W9 | User endpoint/token, allowlisted entities/scenes, preview and confirmation |
 | `voice_matrix.py`, `audio_matrix.py` | W6 | Optional bounded local DSP/SFX with allowlisted assets and verified output |
 | `workspace_matrix.py`, `war_room.py`, `desktop.py` | W8 | Declarative editable presets, exact-effect preview, approval and persistent undo |
@@ -120,7 +120,7 @@ All 54 action files are accounted for. “Clean-room” means use the capability
 
 ## OpenUltron: additional capability coverage
 
-These capabilities are not all represented by distinct rows in the current 86-entry implementation catalog. They are target scope and must be added to the implementation catalog only with their actual slice.
+These capabilities are not all represented by distinct rows in the current 87-entry implementation catalog. They are target scope and must be added to the implementation catalog only with their actual slice.
 
 | Area | Capabilities included in the target | Wave |
 |---|---|---|
@@ -151,4 +151,4 @@ These capabilities are not all represented by distinct rows in the current 86-en
 
 A row can move to **ready** only when its narrow claimed behavior is implemented in this repository and supported by repeatable tests. For native/external capabilities, also record the exact OS/hardware/account/mock boundary. A mock test proves protocol/logic behavior, not real Windows, microphone, camera, OAuth, provider, or device interoperability. Partial implementations remain partial, with missing behavior named in the catalog and validation document.
 
-The full target is therefore tracked without pretending it is already delivered. The current checkpoint includes **W1 browser voice** and the first **W2 memory provenance/quarantine** slice: schema-v3 trust states, fail-closed legacy migration, exact-content/document review, inline UI, and trusted-only agent/tool/demo recall. W2 remains incomplete for editing/deduplication, hybrid retrieval and evals, sensitive-file policy, encrypted storage, and recovery testing. The next planned vertical slice is **W3 read-only inventory and persistent reminder/native-notification delivery**, while W0 Windows installer diagnosis remains a parallel release blocker.
+The full target is therefore tracked without pretending it is already delivered. The current checkpoint includes **W1 browser voice** and **W2 memory trust plus review-gated agentic curation**: atomic schema-v4 migrations, fail-closed legacy demotion, exact-content/document-revision review, pending-by-default writes, trusted-only lexical and approved-graph recall, bounded feedback ranking, and persistent link/deduplicate/forget suggestions with inline review UI. Automatic organization is opt-in and only creates local suggestions; it never applies them, deletes rows, or makes another provider call. W2 remains incomplete for memory editing, conflict handling, hybrid retrieval and evals, sensitive-file policy, encrypted storage, background model-backed extraction, and recovery testing. The next vertical slice is **W3 read-only inventory and persistent reminder/native-notification delivery**, while W0 Windows installer diagnosis remains a parallel release blocker.

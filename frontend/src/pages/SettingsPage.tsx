@@ -128,7 +128,8 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
 
   const toggles = [
     { key: 'auto_memory' as const, icon: Brain, title: 'Automatic memory', text: 'Allow the agent to propose durable facts without a separate remember command. Agent-derived rows stay pending until you review and trust them; you can inspect, quarantine, or delete every memory.' },
-    { key: 'memory_retrieval' as const, icon: Brain, title: 'Memory retrieval', text: 'Inject relevant local memories into model context. Disabling this prevents memory content from being sent to providers.' },
+    { key: 'memory_curation' as const, icon: Sparkles, title: 'Automatic local memory organizer', text: 'After a completed agent run, suggest high-confidence links, exact duplicates, or feedback-based forgetting. This makes no provider call and applies nothing automatically; every suggestion waits for your exact-revision review.' },
+    { key: 'memory_retrieval' as const, icon: Brain, title: 'Memory retrieval', text: 'Inject relevant trusted local memories and approved graph neighbors into model context, bounded to two hops. Disabling this prevents memory content from being sent to providers.' },
     { key: 'self_evolution' as const, icon: Sparkles, title: 'Agent-proposed evolution', text: 'Allow the agent to draft skills. Every proposal still requires your explicit approval before activation.' },
     { key: 'proactive_suggestions' as const, icon: Sparkles, title: 'Proactive suggestions', text: 'Allow local, on-device context signals to suggest next actions. Cloud calls and background screen sharing remain off.' },
     { key: 'voice_replies' as const, icon: Volume2, title: 'Browser voice replies', text: 'Speak completed responses with the browser’s speech synthesizer. Voice availability and processing depend on your browser and OS.' },
