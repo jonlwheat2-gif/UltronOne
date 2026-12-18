@@ -32,6 +32,10 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert weather["status"] == "ready"
     assert status["pilot"]["active"] is False
     assert status["voice"]["native_available"] is False
+    browser_voice = next(item for item in status["features"] if item["id"] == "browser-voice")
+    assert browser_voice["status"] == "partial"
+    assert browser_voice["available"] is True
+    assert browser_voice["controllable"] is False
 
 
 def test_feature_gates_and_system_telemetry(client: TestClient, native_shell: None) -> None:

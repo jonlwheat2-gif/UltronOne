@@ -4,6 +4,8 @@ import asyncio
 import base64
 import io
 import json
+import math
+import re
 import secrets
 import time
 import uuid
@@ -65,9 +67,10 @@ reminders = ReminderService(db)
 data_lifecycle = DataLifecycle(db)
 
 PROVIDER_KINDS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama"}
-BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "provider_failover"}
-STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider"}
+BOOLEAN_SETTINGS = {"auto_memory", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "voice_push_to_talk", "provider_failover"}
+STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider", "voice_input_language", "voice_reply_voice"}
 INTEGER_SETTINGS = {"session_retention_days", "memory_retention_days"}
+FLOAT_SETTINGS = {"voice_reply_rate", "voice_reply_pitch"}
 RETENTION_SETTING_KEYS = {"session_retention_days", "memory_retention_days"}
 
 
@@ -981,9 +984,23 @@ async def get_settings() -> dict[str, Any]:
 
 @router.patch("/settings")
 async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS - INTEGER_SETTINGS
+    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS - INTEGER_SETTINGS - FLOAT_SETTINGS
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown settings: {', '.join(sorted(unknown))}")
+    for key in FLOAT_SETTINGS & set(values):
+        value = values[key]
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise HTTPException(status_code=400, detail=f"{key} must be a finite number.")
+        try:
+            number = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{key} must be a finite number.") from exc
+        if not math.isfinite(number):
+            raise HTTPException(status_code=400, detail=f"{key} must be a finite number.")
+        lower, upper = (0.5, 2.0) if key == "voice_reply_rate" else (0.0, 2.0)
+        if not lower <= number <= upper:
+            raise HTTPException(status_code=400, detail=f"{key} must be between {lower} and {upper}.")
+        values[key] = number
     for key in INTEGER_SETTINGS & set(values):
         value = values[key]
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3650:
@@ -1000,6 +1017,10 @@ async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"{key} must contain 1–60 characters.")
     if "persona" in values and len(values["persona"]) > 1200:
         raise HTTPException(status_code=400, detail="Persona is limited to 1,200 characters.")
+    if "voice_input_language" in values and (len(values["voice_input_language"]) > 35 or not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", values["voice_input_language"])):
+        raise HTTPException(status_code=400, detail="Voice input language must be a BCP-47 tag such as en-US.")
+    if "voice_reply_voice" in values and len(values["voice_reply_voice"]) > 500:
+        raise HTTPException(status_code=400, detail="Voice identifier is limited to 500 characters.")
     if "timezone" in values:
         try:
             ZoneInfo(values["timezone"])

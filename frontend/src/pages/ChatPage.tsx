@@ -16,6 +16,8 @@ import {
   Wrench,
 } from 'lucide-react'
 import Markdown from '../components/Markdown'
+import { appendTranscript, plainTextForSpeech, recognitionErrorMessage, selectVoice, transcriptFromResults, voiceIdentifier } from '../browserSpeech'
+import { useSpeechVoices } from '../hooks/useSpeechVoices'
 import type { ConnectionState, CoreState, Message, Provider, Session, Settings } from '../types'
 
 interface ChatPageProps {
@@ -110,11 +112,15 @@ export default function ChatPage({
 }: ChatPageProps) {
   const [input, setInput] = useState('')
   const [listening, setListening] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const recognitionRef = useRef<any>(null)
+  const transcriptBaseRef = useRef('')
   const lastSpokenRef = useRef<string | null>(null)
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null)
+  const speechVoices = useSpeechVoices()
 
   useEffect(() => {
     if (prefill) {
@@ -136,19 +142,58 @@ export default function ChatPage({
   }, [input])
 
   useEffect(() => {
-    if (!settings.voice_replies || !('speechSynthesis' in window)) return
-    const last = [...messages].reverse().find((message) => message.role === 'assistant' && message.content && !message.metadata?.welcome)
-    if (!last || last.id === lastSpokenRef.current) return
-    lastSpokenRef.current = last.id
-    window.speechSynthesis.cancel()
-    const utterance = new SpeechSynthesisUtterance(last.content.replace(/[*_`#>[\]]/g, ''))
-    utterance.rate = 1.02
-    utterance.pitch = 0.82
-    window.speechSynthesis.speak(utterance)
-  }, [messages, settings.voice_replies])
+    if (!('speechSynthesis' in window)) return
+    const synthesis = window.speechSynthesis
+    if (!settings.voice_replies) {
+      activeUtteranceRef.current = null
+      synthesis.cancel()
+      setSpeaking(false)
+      return
+    }
+    const last = [...messages].reverse().find((message) => message.role === 'assistant' && message.content && !message.metadata?.welcome && !message.metadata?.error && !message.metadata?.cancelled)
+    if (!last) return
+    const text = plainTextForSpeech(last.content)
+    if (!text) return
+    const voice = selectVoice(speechVoices.voices, settings.voice_reply_voice)
+    const spokenKey = settings.voice_reply_voice ? `${last.id}\n${voice ? voiceIdentifier(voice) : ''}` : last.id
+    if (lastSpokenRef.current === spokenKey) return
+    activeUtteranceRef.current = null
+    synthesis.cancel()
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.rate = settings.voice_reply_rate
+    utterance.pitch = settings.voice_reply_pitch
+    if (voice) {
+      utterance.voice = voice
+      utterance.lang = voice.lang
+    }
+    const finished = () => {
+      if (activeUtteranceRef.current !== utterance) return
+      activeUtteranceRef.current = null
+      setSpeaking(false)
+    }
+    utterance.onend = finished
+    utterance.onerror = finished
+    activeUtteranceRef.current = utterance
+    setSpeaking(true)
+    try {
+      synthesis.speak(utterance)
+      lastSpokenRef.current = spokenKey
+    } catch {
+      activeUtteranceRef.current = null
+      setSpeaking(false)
+      setNotice('The browser could not start voice replies. You can still read every response.')
+    }
+  }, [messages, settings.voice_replies, settings.voice_reply_rate, settings.voice_reply_pitch, settings.voice_reply_voice, speechVoices.voices])
+
+  useEffect(() => {
+    recognitionRef.current?.stop()
+  }, [running, settings.voice_push_to_talk, settings.voice_input_language])
 
   useEffect(() => () => {
-    recognitionRef.current?.stop()
+    const recognition = recognitionRef.current
+    recognitionRef.current = null
+    recognition?.stop()
+    activeUtteranceRef.current = null
     if ('speechSynthesis' in window) window.speechSynthesis.cancel()
   }, [])
 
@@ -157,6 +202,8 @@ export default function ChatPage({
     if (!content || running) return
     setNotice('')
     setInput('')
+    if (listening) stopListening()
+    if (speaking) stopSpeaking()
     void onSend(content)
   }
 
@@ -167,31 +214,62 @@ export default function ChatPage({
     }
   }
 
-  const toggleListening = () => {
-    if (listening) {
-      recognitionRef.current?.stop()
-      setListening(false)
-      return
-    }
+  const stopListening = () => {
+    const recognition = recognitionRef.current
+    recognitionRef.current = null
+    setListening(false)
+    recognition?.stop()
+  }
+
+  const startListening = () => {
+    if (listening || running || recognitionRef.current) return
     const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
     if (!Recognition) {
       setNotice('Voice input is not supported by this browser. You can still type every command.')
       return
     }
     const recognition = new Recognition()
+    stopSpeaking()
+    transcriptBaseRef.current = input
     recognitionRef.current = recognition
-    recognition.lang = 'en-US'
+    recognition.lang = settings.voice_input_language
     recognition.interimResults = true
-    recognition.continuous = false
+    recognition.continuous = true
     recognition.onresult = (event: any) => {
-      const transcript = Array.from(event.results).map((result: any) => result[0].transcript).join('')
-      setInput(transcript)
+      const transcript = transcriptFromResults(event.results)
+      const combined = appendTranscript(transcriptBaseRef.current, transcript.draft)
+      setInput(combined.text)
+      if (combined.truncated) setNotice('The transcript reached the 30,000-character message limit. Review it before sending.')
     }
-    recognition.onerror = () => setNotice('The microphone could not be accessed. Check browser permission and try again.')
-    recognition.onend = () => setListening(false)
-    setNotice('')
-    setListening(true)
-    recognition.start()
+    recognition.onerror = (event: any) => {
+      const message = recognitionErrorMessage(event.error || '')
+      if (message) setNotice(message)
+    }
+    recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return
+      recognitionRef.current = null
+      setListening(false)
+    }
+    setNotice('Review the transcript before sending. Browser recognition may process audio through its vendor service.')
+    try {
+      recognition.start()
+      setListening(true)
+    } catch {
+      recognitionRef.current = null
+      setListening(false)
+      setNotice('Voice input could not start. Check browser permission and try again.')
+    }
+  }
+
+  const toggleListening = () => {
+    if (listening) stopListening()
+    else startListening()
+  }
+
+  const stopSpeaking = () => {
+    activeUtteranceRef.current = null
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+    setSpeaking(false)
   }
 
   const stateLabel = running ? (coreState === 'acting' ? 'Executing tools' : coreState === 'responding' ? 'Composing response' : 'Reasoning through the request') : 'Core ready for your next directive'
@@ -256,14 +334,42 @@ export default function ChatPage({
       </div>
 
       <footer className="composer-wrap">
-        {notice && <div className="composer-notice">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
+        {notice && <div className="composer-notice" role="status">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
         <div className={`composer ${listening ? 'composer--listening' : ''}`}>
-          <button className={`composer__mic ${listening ? 'is-active' : ''}`} onClick={toggleListening} aria-label={listening ? 'Stop voice input' : 'Start voice input'} aria-pressed={listening}>
+          <button
+            className={`composer__mic ${listening ? 'is-active' : ''}`}
+            onClick={() => { if (!settings.voice_push_to_talk) toggleListening() }}
+            onPointerDown={(event) => {
+              if (!settings.voice_push_to_talk || running) return
+              event.preventDefault()
+              event.currentTarget.setPointerCapture(event.pointerId)
+              startListening()
+            }}
+            onPointerUp={() => { if (settings.voice_push_to_talk) stopListening() }}
+            onPointerCancel={() => { if (settings.voice_push_to_talk) stopListening() }}
+            onKeyDown={(event) => {
+              if (settings.voice_push_to_talk && (event.key === ' ' || event.key === 'Enter') && !event.repeat) {
+                event.preventDefault()
+                startListening()
+              }
+            }}
+            onKeyUp={(event) => {
+              if (settings.voice_push_to_talk && (event.key === ' ' || event.key === 'Enter')) {
+                event.preventDefault()
+                stopListening()
+              }
+            }}
+            disabled={running}
+            aria-label={listening ? 'Stop voice input' : settings.voice_push_to_talk ? 'Hold to dictate' : 'Start voice input'}
+            aria-pressed={listening}
+            title={settings.voice_push_to_talk ? 'Hold the microphone button or Space/Enter to dictate' : 'Dictate into the editable message'}
+          >
             <Mic size={18} />
           </button>
           <textarea
             ref={textareaRef}
             value={input}
+            readOnly={listening}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={onKeyDown}
             placeholder={`Message ${settings.assistant_name}…`}
@@ -273,12 +379,14 @@ export default function ChatPage({
           <button className={`icon-button composer__voice ${settings.voice_replies ? 'is-active' : ''}`} onClick={onToggleVoice} aria-label={settings.voice_replies ? 'Disable voice replies' : 'Enable voice replies'} title="Browser voice replies">
             {settings.voice_replies ? <Volume2 size={17} /> : <VolumeX size={17} />}
           </button>
+          {speaking && <button className="icon-button composer__voice is-active" onClick={stopSpeaking} aria-label="Stop voice reply" title="Stop speaking"><Square size={14} fill="currentColor" /></button>}
           {running ? (
             <button className="send-button send-button--stop" onClick={onCancel} aria-label="Stop agent run"><Square size={15} fill="currentColor" /></button>
           ) : (
             <button className="send-button" onClick={submit} disabled={!input.trim()} aria-label="Send message"><Send size={17} /></button>
           )}
         </div>
+        <p className="composer-privacy">{settings.voice_push_to_talk ? 'Hold the microphone to talk.' : 'Select the microphone to dictate.'} Review before sending; browser recognition and some voices may use a vendor service.</p>
         <div className="composer-footer">
           <span>Enter to send <b>·</b> Shift + Enter for a new line</span>
           <button className="provider-inline" onClick={onNavigateToProviders}>

@@ -100,10 +100,11 @@ class DesktopService:
             "features": features,
             "counts": counts,
             "voice": {
-                "state": "planned",
+                "state": "partial",
                 "native_available": False,
-                "browser_dictation": "Managed by the chat composer when supported",
-                "note": "Offline wake word, STT, neural TTS, and Voice ID are not yet enabled.",
+                "browser_dictation": "Optional browser recognition with an editable transcript; vendor processing may apply",
+                "browser_replies": "Optional browser speech synthesis with voice, rate, pitch, and stop controls",
+                "note": "Offline wake word, STT, neural TTS, and Voice ID are not yet enabled. Browser voice has not been validated with real hardware.",
             },
             "pilot": {
                 "state": "planned",

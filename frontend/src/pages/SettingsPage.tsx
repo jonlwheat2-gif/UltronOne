@@ -6,6 +6,7 @@ import {
   Download,
   Globe2,
   LoaderCircle,
+  Mic,
   Save,
   ShieldCheck,
   Upload,
@@ -15,6 +16,8 @@ import {
   Volume2,
 } from 'lucide-react'
 import { api } from '../api'
+import { voiceIdentifier } from '../browserSpeech'
+import { useSpeechVoices } from '../hooks/useSpeechVoices'
 import type { Settings } from '../types'
 
 interface SettingsPageProps {
@@ -32,6 +35,8 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
   const [clearScope, setClearScope] = useState('conversations')
   const [clearConfirmation, setClearConfirmation] = useState('')
   const [clearing, setClearing] = useState(false)
+  const speechVoices = useSpeechVoices()
+  const savedVoiceAvailable = !form.voice_reply_voice || speechVoices.voices.some((voice) => voiceIdentifier(voice) === form.voice_reply_voice)
 
   useEffect(() => setForm(settings), [settings])
 
@@ -126,7 +131,8 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
     { key: 'memory_retrieval' as const, icon: Brain, title: 'Memory retrieval', text: 'Inject relevant local memories into model context. Disabling this prevents memory content from being sent to providers.' },
     { key: 'self_evolution' as const, icon: Sparkles, title: 'Agent-proposed evolution', text: 'Allow the agent to draft skills. Every proposal still requires your explicit approval before activation.' },
     { key: 'proactive_suggestions' as const, icon: Sparkles, title: 'Proactive suggestions', text: 'Allow local, on-device context signals to suggest next actions. Cloud calls and background screen sharing remain off.' },
-    { key: 'voice_replies' as const, icon: Volume2, title: 'Browser voice replies', text: 'Use your browser’s speech synthesizer for responses. Native Windows voice services are managed in Desktop.' },
+    { key: 'voice_replies' as const, icon: Volume2, title: 'Browser voice replies', text: 'Speak completed responses with the browser’s speech synthesizer. Voice availability and processing depend on your browser and OS.' },
+    { key: 'voice_push_to_talk' as const, icon: Mic, title: 'Hold-to-talk dictation', text: 'Hold the microphone button, Space, or Enter while it is focused. Off means click to start and click again to stop. Dictation never sends automatically.' },
     { key: 'provider_failover' as const, icon: ShieldCheck, title: 'Provider failover', text: 'If the active provider fails before any tools run, retry this request with another saved provider. This shares the request with that provider; manually selected chat providers never fail over.' },
   ]
 
@@ -147,6 +153,21 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
             </div>
             <label className="field"><span>Persona <em>Behavior and tone, not a claim of consciousness</em></span><textarea rows={4} value={form.persona} onChange={(event) => setForm({ ...form, persona: event.target.value })} maxLength={1200} /></label>
             <label className="field"><span>Timezone <em>IANA name used by date/time tools</em></span><div className="input-with-icon"><Globe2 size={15} /><input value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })} placeholder="America/Chicago" /></div></label>
+          </section>
+
+          <section className="panel settings-section">
+            <div className="panel-heading"><div><div className="eyebrow">BROWSER VOICE</div><h3>Dictation and spoken replies</h3></div><Volume2 size={19} /></div>
+            <p className="muted-copy">These controls use browser APIs, not the planned native offline voice stack. Recognition may send audio to your browser vendor; some speech voices may also use a network service. Ultron One does not save dictation audio, and dictation stays editable until you send it.</p>
+            <div className="form-row">
+              <label className="field"><span>Dictation language <em>BCP-47 tag, for example en-US</em></span><input value={form.voice_input_language} onChange={(event) => setForm({ ...form, voice_input_language: event.target.value })} maxLength={35} placeholder="en-US" /></label>
+              <label className="field"><span>Reply voice <em>Voices exposed by this browser</em></span><select value={form.voice_reply_voice} onChange={(event) => setForm({ ...form, voice_reply_voice: event.target.value })}><option value="">Browser default</option>{!savedVoiceAvailable && <option value={form.voice_reply_voice}>Saved voice currently unavailable</option>}{speechVoices.voices.map((voice) => <option key={voiceIdentifier(voice)} value={voiceIdentifier(voice)}>{voice.name} · {voice.lang}</option>)}</select></label>
+            </div>
+            {!savedVoiceAvailable && <p className="field-warning">The saved voice is not currently exposed by this browser. The browser default will be used until you choose an available voice.</p>}
+            {!speechVoices.supported && <p className="field-warning">Speech synthesis is not exposed by this browser. Dictation support is checked when you use the microphone.</p>}
+            <div className="form-row">
+              <label className="field"><span>Reply rate <em>0.5–2.0</em></span><input type="number" min={0.5} max={2} step={0.1} value={form.voice_reply_rate} onChange={(event) => setForm({ ...form, voice_reply_rate: Number(event.target.value) })} /></label>
+              <label className="field"><span>Reply pitch <em>0–2; 1 is the browser default</em></span><input type="number" min={0} max={2} step={0.1} value={form.voice_reply_pitch} onChange={(event) => setForm({ ...form, voice_reply_pitch: Number(event.target.value) })} /></label>
+            </div>
           </section>
 
           <section className="panel settings-section">

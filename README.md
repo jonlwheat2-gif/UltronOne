@@ -2,7 +2,7 @@
 
 A personal, local-first agent workstation combining ideas from OpenUltron and AbuZar-Ansarii/Ultron. The current implementation uses a React frontend, a loopback FastAPI runtime, SQLite persistence, encrypted BYOK credentials, provider-independent HTTP adapters, and a Tauri 2 native shell with a packaged Python sidecar.
 
-**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for validation evidence, `docs/MASTER-ROADMAP.md` for the consolidated capability gap analysis and implementation sequence, and `backend/desktop/catalog.py` for the capability-by-capability registry.
+**This is an incomplete implementation, not a claim of full feature parity or a certified Windows release.** See `docs/VALIDATION.md` for validation evidence, `docs/FULL-FEATURE-INTEGRATION.md` for the complete reference-feature target and delivery waves, `docs/MASTER-ROADMAP.md` for the consolidated gap analysis, and `backend/desktop/catalog.py` for the capability-by-capability implementation registry.
 
 ## Current experience
 
@@ -13,14 +13,15 @@ A personal, local-first agent workstation combining ideas from OpenUltron and Ab
 - Desktop telemetry, fixed-alias application launching, explicit-location Open-Meteo weather, persistent reminders, and timers.
 - Responsive main UI plus a separate floating-HUD entry point; selected text, PDF/DOCX, and PowerPoint files can be indexed into local memory search, and versioned JSON exports can be merged back without importing credentials or replayable tool traces.
 - Native source for sidecar supervision, tray, single instance, global shortcut, autostart, notifications, and main/HUD windows.
+- Optional browser dictation with editable transcripts, click/hold-to-talk modes, language selection, and clear vendor-processing disclosure; optional browser speech replies with voice/rate/pitch selection and interruption. Real microphone and speech-output validation is still pending.
 - Loopback host/origin guards, HTTP/WebSocket authentication when configured, per-provider private/LAN opt-in, DNS-pinned provider/discovery/search/weather transports, opt-in retention, confirmation-gated data clears, and file-backed credential-key rotation.
-- An explicit 84-capability parity catalog: **11 ready / 16 partial / 57 planned** at this backup.
+- An explicit 85-capability implementation catalog: **11 ready / 17 partial / 57 planned**. The broader reference-feature target is tracked separately in `docs/FULL-FEATURE-INTEGRATION.md`.
 
 High-risk mouse/keyboard control, arbitrary shell execution, credential reading, general file deletion, camera/sentry, messaging, and network scanning are not exposed as autonomous tools. Their separate opt-in modules, licensing review, confirmation gates, privacy controls, and emergency-stop behavior remain implementation work.
 
 ## Development
 
-Prerequisites: Node.js 20.11+, Python 3.12+, and Rust stable for native work. Windows native builds also require Microsoft C++ Build Tools and WebView2.
+Prerequisites: Node.js 22.12+, Python 3.12+, and Rust stable for native work. Windows native builds also require Microsoft C++ Build Tools and WebView2.
 
 ```bash
 npm ci
@@ -56,9 +57,9 @@ npm run build
 npm run tauri:build -- --bundles msi,nsis
 ```
 
-The sidecar script builds and smoke-tests a self-contained Python executable before Tauri bundles it. Generated executables are intentionally not stored in Git. `.github/workflows/windows-desktop.yml` defines the Windows CI build and uploads unsigned MSI/NSIS artifacts.
+The sidecar script builds and smoke-tests a self-contained Python executable before Tauri bundles it. Generated executables are intentionally not stored in Git. `.github/workflows/windows-desktop.yml` defines the Windows CI build and uploads unsigned MSI/NSIS artifacts. Post-merge Windows runs passed tests and sidecar smoke testing but failed the MSI/NSIS step; this branch adds verbose logging and a failure diagnostic artifact so the bundler error can be identified rather than guessed.
 
-No installer had been produced at backup time. Installer signing, Microsoft SmartScreen behavior, microphone, tray, global shortcut, autostart, notifications, UI automation, and actual Windows sidecar startup still require validation on Windows.
+No installer has been produced or validated. Installer signing, Microsoft SmartScreen behavior, microphone, tray, global shortcut, autostart, notifications, UI automation, and actual Windows sidecar startup still require validation on Windows.
 
 ## Data and credentials
 

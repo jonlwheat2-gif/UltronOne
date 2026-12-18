@@ -91,6 +91,11 @@ export interface Settings {
   self_evolution: boolean
   proactive_suggestions: boolean
   voice_replies: boolean
+  voice_push_to_talk: boolean
+  voice_input_language: string
+  voice_reply_voice: string
+  voice_reply_rate: number
+  voice_reply_pitch: number
   provider_failover: boolean
   session_retention_days: number
   memory_retention_days: number

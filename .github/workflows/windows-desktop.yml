@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -54,7 +54,22 @@ jobs:
       - name: Build and smoke-test packaged Python sidecar
         run: npm run build:sidecar
       - name: Build unsigned MSI and NSIS installers
-        run: npm run tauri:build -- --bundles msi,nsis
+        shell: pwsh
+        run: |
+          $env:RUST_BACKTRACE = "1"
+          New-Item -ItemType Directory -Force -Path installer-diagnostics | Out-Null
+          npm run tauri:build -- --bundles msi,nsis --verbose 2>&1 | Tee-Object -FilePath installer-diagnostics/installer-build.log
+          $buildExitCode = $LASTEXITCODE
+          Write-Output "Installer build exit code: $buildExitCode"
+          exit $buildExitCode
+      - name: Upload installer diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultron-one-windows-installer-diagnostics
+          path: installer-diagnostics/installer-build.log
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload unsigned installers
         uses: actions/upload-artifact@v4
         with:
