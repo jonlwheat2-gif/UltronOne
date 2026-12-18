@@ -5,6 +5,8 @@ import io
 
 from docx import Document
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 
 def test_text_document_ingest_search_and_delete(client: TestClient) -> None:
@@ -51,6 +53,33 @@ def test_docx_is_extracted_locally_for_search(client: TestClient) -> None:
     assert response.status_code == 201, response.text
     document_id = response.json()["document"]["id"]
     matches = client.get("/api/memories", params={"query": "heliotrope greenhouse"}).json()["memories"]
+    assert any(item["source"].startswith(f"doc:{document_id}:") for item in matches)
+    assert client.delete(f"/api/knowledge/documents/{document_id}").status_code == 200
+
+
+def test_pdf_text_is_extracted_locally_for_search(client: TestClient) -> None:
+    buffer = io.BytesIO()
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font_ref = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    }))
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 72 720 Td (nebula sentinel searchable pdf) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(buffer)
+    response = client.post("/api/knowledge/documents", json={
+        "filename": "report.pdf",
+        "content_base64": base64.b64encode(buffer.getvalue()).decode("ascii"),
+    })
+    assert response.status_code == 201, response.text
+    document_id = response.json()["document"]["id"]
+    matches = client.get("/api/memories", params={"query": "nebula sentinel"}).json()["memories"]
     assert any(item["source"].startswith(f"doc:{document_id}:") for item in matches)
     assert client.delete(f"/api/knowledge/documents/{document_id}").status_code == 200
 
