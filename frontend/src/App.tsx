@@ -54,7 +54,7 @@ const emptySettings: Settings = {
 }
 
 const emptyStats: Stats = {
-  memory: { memories: 0, connections: 0, latest: null, trusted: 0, pending: 0, quarantined: 0, unknown: 0, recall_policy: 'trusted_only' },
+  memory: { memories: 0, suppressions: 0, connections: 0, latest: null, trusted: 0, pending: 0, quarantined: 0, unknown: 0, recall_policy: 'trusted_only' },
   proposals: { pending: 0, active: 0, rejected: 0, archived: 0 },
   capabilities: 0, sessions: 0, runs: {}, active_provider: 'demo',
 }
@@ -294,6 +294,7 @@ export default function App() {
       case 'memory_reviewed':
       case 'memory_feedback':
       case 'memory_changed':
+      case 'memory_suppressions_changed':
       case 'memory_curation_changed':
         onDataChange()
         if (event.type === 'memory_created' && event.run_id) {

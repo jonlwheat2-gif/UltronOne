@@ -50,6 +50,7 @@ export interface MemoryItem {
   source: string
   trust: string
   trust_reason: string
+  suppressed: boolean
   reviewed_at?: string | null
   recallable: boolean
   review_required: boolean
@@ -69,7 +70,7 @@ export interface MemoryItem {
 
 export interface MemoryCurationProposal {
   id: string
-  kind: 'link' | 'deduplicate' | 'forget'
+  kind: 'link' | 'deduplicate' | 'forget' | 'conflict'
   status: 'pending' | 'applied' | 'rejected'
   reason: string
   weight: number
@@ -86,6 +87,13 @@ export interface MemoryCurationProposal {
     reinforcement: number
     feedback_signal: '' | 'helpful' | 'not_helpful'
   }>
+}
+
+export interface MemorySuppression {
+  content_hash: string
+  content: string
+  source: string
+  created_at: string
 }
 
 export interface KnowledgeDocument {
@@ -164,6 +172,7 @@ export interface ActivityEvent {
 export interface Stats {
   memory: {
     memories: number
+    suppressions: number
     connections: number
     latest: string | null
     trusted: number

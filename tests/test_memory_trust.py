@@ -78,7 +78,7 @@ def test_risky_explicit_write_starts_quarantined_but_can_be_reviewed(tmp_path) -
     assert reviewed is not None and reviewed["recallable"] is True
 
 
-def test_schema_two_rows_fail_closed_during_version_four_migration(tmp_path) -> None:
+def test_schema_two_rows_fail_closed_during_current_migration(tmp_path) -> None:
     path = tmp_path / "version-two.db"
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -101,15 +101,15 @@ def test_schema_two_rows_fail_closed_during_version_four_migration(tmp_path) -> 
     )
     conn.close()
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 4
+    assert db.query_one("PRAGMA user_version")[0] == 5
     row = db.query_one("SELECT * FROM memories WHERE id = 'old'")
     assert row["trust"] == "auto"
     assert row["trust_reason"] == "legacy_unreviewed"
     assert MemoryStore(db).recall("Old version two") == []
     reopened = Database(path)
-    assert reopened.query_one("PRAGMA user_version")[0] == 4
+    assert reopened.query_one("PRAGMA user_version")[0] == 5
     assert reopened.query_one("SELECT trust FROM memories WHERE id = 'old'")[0] == "auto"
-    assert len(reopened.query("SELECT version FROM schema_migrations")) == 4
+    assert len(reopened.query("SELECT version FROM schema_migrations")) == 5
 
 
 @pytest.mark.asyncio

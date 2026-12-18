@@ -14,9 +14,9 @@ import uuid
 from typing import Any
 
 from .database import Database, utc_now
-from .memory import MemoryStore, tokenize
+from .memory import MemoryStore, normalize_memory_content, tokenize
 
-KIND_TARGET_COUNTS = {"link": 2, "deduplicate": 2, "forget": 1}
+KIND_TARGET_COUNTS = {"link": 2, "deduplicate": 2, "forget": 1, "conflict": 2}
 APPLY_CONFIRMATION = "APPLY MEMORY CHANGE"
 DISMISS_CONFIRMATION = "DISMISS MEMORY CHANGE"
 MAX_PENDING_CURATION = 200
@@ -43,7 +43,63 @@ def curation_revision(kind: str, targets: list[sqlite3.Row]) -> str:
 
 
 def _normalized(content: str) -> str:
-    return re.sub(r"\s+", " ", (content or "").strip().lower())
+    return normalize_memory_content(content)
+
+
+_CONFLICT_CUES = {
+    "preference": (
+        re.compile(r"\b(?:(?:do\s+not|don't|never)\s+(?:prefer|like|enjoy|want)|dislike|hate|disprefer)\b", re.IGNORECASE),
+        re.compile(r"\b(?:prefer|like|enjoy|want)\b", re.IGNORECASE),
+    ),
+    "frequency": (
+        re.compile(r"\bnever\b", re.IGNORECASE),
+        re.compile(r"\balways\b", re.IGNORECASE),
+    ),
+}
+_CONFLICT_TOPIC_WORDS = {
+    "always", "never", "prefer", "prefers", "preferred", "like", "liked", "dislike",
+    "hate", "enjoy", "want", "disprefer", "don", "do",
+}
+
+
+def _conflict_polarity(content: str) -> dict[str, str] | None:
+    """Return only simple, single-polarity cues; mixed text is not classified."""
+    normalized = _normalized(content)
+    result: dict[str, str] = {}
+    for group, (negative, positive) in _CONFLICT_CUES.items():
+        has_negative = bool(negative.search(normalized))
+        # Mask negative phrases so "do not like" is not also read as "like".
+        has_positive = bool(positive.search(negative.sub(" ", normalized)))
+        if has_negative and has_positive:
+            return None
+        if has_negative:
+            result[group] = "negative"
+        elif has_positive:
+            result[group] = "positive"
+    return result
+
+
+def _conflict_observation(left: str, right: str) -> tuple[str, float, float] | None:
+    left_polarity = _conflict_polarity(left)
+    right_polarity = _conflict_polarity(right)
+    if left_polarity is None or right_polarity is None:
+        return None
+    opposing = [
+        group for group in left_polarity.keys() & right_polarity.keys()
+        if left_polarity[group] != right_polarity[group]
+    ]
+    if not opposing:
+        return None
+    left_topics = set(tokenize(left)) - _CONFLICT_TOPIC_WORDS
+    right_topics = set(tokenize(right)) - _CONFLICT_TOPIC_WORDS
+    shared = len(left_topics & right_topics)
+    if shared < 2:
+        return None
+    union = len(left_topics | right_topics)
+    containment = shared / max(1, min(len(left_topics), len(right_topics)))
+    if containment < 0.75:
+        return None
+    return opposing[0], shared / max(1, union), containment
 
 
 class MemoryCurator:
@@ -160,7 +216,8 @@ class MemoryCurator:
             approved = {
                 tuple(sorted((row["source_id"], row["target_id"])))
                 for row in conn.execute(
-                    "SELECT source_id, target_id FROM memory_edges WHERE relation = 'related'"
+                    "SELECT source_id, target_id FROM memory_edges "
+                    "WHERE relation IN ('related', 'conflicts_with')"
                 ).fetchall()
             }
             groups: dict[str, list[sqlite3.Row]] = {}
@@ -206,6 +263,31 @@ class MemoryCurator:
                         continue
                     pair = tuple(sorted((left["id"], right["id"])))
                     if pair in approved:
+                        continue
+                    conflict = _conflict_observation(left["content"], right["content"])
+                    if conflict:
+                        group, conflict_jaccard, conflict_containment = conflict
+                        ordered = sorted(
+                            (left, right),
+                            key=lambda row: (
+                                row["trust"] == "trusted",
+                                float(row["reinforcement"]),
+                                row["updated_at"],
+                            ),
+                            reverse=True,
+                        )
+                        proposal_id = self._create(
+                            conn, "conflict", ordered,
+                            f"Possible {group} contradiction with shared-topic Jaccard {conflict_jaccard:.2f} "
+                            f"and containment {conflict_containment:.2f}. This narrow cue match is not verified semantics. "
+                            "Approval keeps the first target and quarantines the second; dismissal changes nothing.",
+                            conflict_jaccard,
+                        )
+                        if proposal_id:
+                            created.append(proposal_id)
+                        if len(created) >= limit:
+                            stop = True
+                            break
                         continue
                     shared = len(left_tokens & right_tokens)
                     if not shared:
@@ -309,18 +391,25 @@ class MemoryCurator:
                     "ON CONFLICT(source_id, target_id, relation) DO UPDATE SET weight = excluded.weight",
                     (left["id"], right["id"], float(row["weight"]), now),
                 )
-            elif approve and row["kind"] == "deduplicate":
+            elif approve and row["kind"] in {"deduplicate", "conflict"}:
                 keep, duplicate = targets
+                is_conflict = row["kind"] == "conflict"
                 conn.execute(
                     "UPDATE memories SET trust = 'untrusted', "
-                    "trust_reason = 'user_approved_duplicate', reviewed_at = ?, updated_at = ? WHERE id = ?",
-                    (now, now, duplicate["id"]),
+                    "trust_reason = ?, reviewed_at = ?, updated_at = ? WHERE id = ?",
+                    (
+                        "user_approved_conflict" if is_conflict else "user_approved_duplicate",
+                        now, now, duplicate["id"],
+                    ),
                 )
                 conn.execute(
                     "INSERT INTO memory_edges(source_id, target_id, relation, weight, created_at) "
-                    "VALUES (?, ?, 'duplicate_of', 1.0, ?) "
+                    "VALUES (?, ?, ?, 1.0, ?) "
                     "ON CONFLICT(source_id, target_id, relation) DO UPDATE SET weight = 1.0",
-                    (duplicate["id"], keep["id"], now),
+                    (
+                        duplicate["id"], keep["id"],
+                        "conflicts_with" if is_conflict else "duplicate_of", now,
+                    ),
                 )
             elif approve and row["kind"] == "forget":
                 conn.execute(

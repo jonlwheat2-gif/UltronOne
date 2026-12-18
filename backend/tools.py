@@ -17,7 +17,7 @@ from .config import SAFE_SKILL_TOOLS, WORKSPACE_DIR
 from .database import Database
 from .evolution import ProposalStore
 from .html_results import MAX_SEARCH_RESPONSE_BYTES, parse_search_results, read_bounded_text
-from .memory import MemoryStore
+from .memory import MemoryStore, MemorySuppressedError
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
 
 
@@ -318,7 +318,15 @@ class ToolRegistry:
         settings = self.db.get_settings()
         if not settings.get("auto_memory") and not context.allow_memory_write:
             raise PermissionError("Memory writing is off. Ask the user before saving a memory.")
-        item = self.memory.add(str(args["content"]), args.get("tags") or [], source="agent", trust="auto")
+        try:
+            item = self.memory.add(str(args["content"]), args.get("tags") or [], source="agent", trust="auto")
+        except MemorySuppressedError as exc:
+            return {
+                "saved": False,
+                "suppressed": True,
+                "review_required": False,
+                "message": str(exc),
+            }
         return {
             "saved": True,
             "review_required": True,

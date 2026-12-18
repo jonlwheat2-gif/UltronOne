@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .database import Database, utc_now
 from .evolution import ProposalStore, normalize_skill_name
-from .memory import MemoryStore, tokenize
+from .memory import MemoryStore, MemorySuppressedError, tokenize
 from .memory_curation import MemoryCurator
 from .providers import (
     ProviderAdapter,
@@ -618,16 +618,35 @@ Tool and safety rules:
         )
         final = ""
 
+        forget_match = re.search(r"^\s*(?:do\s+not|don't)\s+remember(?:\s+that)?\s*[:\-]?\s+(.+)", content, re.IGNORECASE | re.DOTALL)
         remember_match = re.search(r"\b(?:remember(?:\s+that)?|memorize|save\s+(?:this|that)(?:\s+memory)?)\s*[:\-]?\s+(.+)", content, re.IGNORECASE | re.DOTALL)
-        if remember_match and allow_memory_write:
+        if forget_match and allow_memory_write:
+            await emit({"type": "state", "state": "acting", "run_id": run_id, "session_id": session_id})
+            suppressed = self.memory.suppress_text(forget_match.group(1))
+            items = suppressed["items"]
+            count = suppressed["matched_count"]
+            if count:
+                await emit({"type": "memory_changed", "memories": items, "run_id": run_id})
+                await emit({"type": "memory_suppressions_changed", "run_id": run_id})
+                await self._activity(emit, run_id, session_id, "memory_suppressed", "Do-not-remember saved", forget_match.group(1).strip()[:4000])
+                final = f"Suppressed {count} exact local match{'es' if count != 1 else ''}. The row{'s are' if count != 1 else ' is'} quarantined, not deleted, and future exact normalized saves of this text are blocked. You can allow future saves or review the rows on the Memory page."
+            elif suppressed["already_suppressed"]:
+                final = "That exact text is already covered by your do-not-remember choice. No duplicate suppression was created."
+            else:
+                final = "No exact non-document local memory matched that text, so no suppression was created. Open the Memory page to choose an exact row; fuzzy matches are never forgotten automatically."
+        elif remember_match and allow_memory_write:
             await emit({"type": "state", "state": "acting", "run_id": run_id, "session_id": session_id})
             # This deterministic path copies the user's explicit request; it
             # does not ask a model to invent a fact. Saving is not consent to
             # provider egress, so even demo memories begin pending review.
-            item = self.memory.add(remember_match.group(1).strip(), source="demo", trust="auto")
-            await emit({"type": "memory_created", "memory": item, "run_id": run_id})
-            await self._activity(emit, run_id, session_id, "memory_created", "Memory saved locally", item["content"])
-            final = f"Saved for local review: “{item['content']}”\n\nIt is pending and will not enter model recall until you explicitly trust it on the Memory page. This was handled by the deterministic demo runtime; no AI inference or network request occurred."
+            try:
+                item = self.memory.add(remember_match.group(1).strip(), source="demo", trust="auto")
+            except MemorySuppressedError as exc:
+                final = f"{exc} No memory was saved. This was checked locally; no network request occurred."
+            else:
+                await emit({"type": "memory_created", "memory": item, "run_id": run_id})
+                await self._activity(emit, run_id, session_id, "memory_created", "Memory saved locally", item["content"])
+                final = f"Saved for local review: “{item['content']}”\n\nIt is pending and will not enter model recall until you explicitly trust it on the Memory page. This was handled by the deterministic demo runtime; no AI inference or network request occurred."
         elif lower.startswith(("recall ", "search memory ", "what do you remember ", "what do you know about ")):
             query = re.sub(r"^(recall|search memory|what do you remember|what do you know about)\s+", "", lower).strip()
             results = self.memory.recall(query, limit=5)

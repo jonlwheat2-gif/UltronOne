@@ -45,7 +45,7 @@ from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
 from .desktop.weather import forecast
 from .evolution import ProposalStore, validate_proposal
-from .memory import MemoryStore, document_revision
+from .memory import MemoryStore, MemorySuppressedError, document_revision, memory_content_hash
 from .memory_curation import MemoryCurator
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
@@ -97,6 +97,16 @@ class ProviderPayload(BaseModel):
 class MemoryPayload(BaseModel):
     content: str = Field(min_length=1, max_length=20_000)
     tags: list[str] = Field(default_factory=list, max_length=8)
+
+
+class MemoryEditPayload(BaseModel):
+    expected_content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=20_000)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+
+
+class MemorySuppressionPayload(BaseModel):
+    expected_content: str = Field(min_length=1, max_length=20_000)
 
 
 class MemoryReviewPayload(BaseModel):
@@ -673,6 +683,37 @@ async def create_memory(payload: MemoryPayload) -> dict[str, Any]:
     return {"memory": item}
 
 
+@router.patch("/memories/{memory_id}")
+async def edit_memory(memory_id: str, payload: MemoryEditPayload) -> dict[str, Any]:
+    try:
+        item = memory.edit(memory_id, payload.expected_content, payload.content, payload.tags)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    await manager.broadcast({"type": "memory_changed", "memory": item})
+    return {
+        "memory": item,
+        "note": "Edited text is pending or quarantined; prior trust, feedback, and approved relations were not carried forward.",
+    }
+
+
+@router.post("/memories/{memory_id}/do-not-remember")
+async def suppress_memory(memory_id: str, payload: MemorySuppressionPayload) -> dict[str, Any]:
+    try:
+        item = memory.suppress(memory_id, payload.expected_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    await manager.broadcast({"type": "memory_changed", "memory": item})
+    await manager.broadcast({"type": "memory_suppressions_changed"})
+    return {
+        "memory": item,
+        "note": "The row is quarantined, not deleted. Future exact normalized saves are blocked until you allow them again.",
+    }
+
+
 @router.post("/memories/{memory_id}/review")
 async def review_memory(memory_id: str, payload: MemoryReviewPayload) -> dict[str, Any]:
     try:
@@ -699,6 +740,30 @@ async def feedback_memory(memory_id: str, payload: MemoryFeedbackPayload) -> dic
             "type": "memory_curation_changed", "proposal": result["proposal"],
         })
     return result
+
+
+@router.get("/memory/suppressions")
+async def list_memory_suppressions() -> dict[str, Any]:
+    return {
+        "suppressions": memory.list_suppressions(500),
+        "policy": "exact_normalized_text_blocks_future_saves",
+        "note": "Allowing future saves does not trust or restore any existing quarantined row.",
+    }
+
+
+@router.post("/memory/suppressions/{content_hash}/allow")
+async def allow_memory_suppression(content_hash: str, payload: MemorySuppressionPayload) -> dict[str, Any]:
+    try:
+        removed = memory.allow_suppression(content_hash, payload.expected_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Memory suppression not found.")
+    await manager.broadcast({"type": "memory_suppressions_changed"})
+    return {
+        "allowed": removed,
+        "note": "Future exact saves are allowed. Existing quarantined rows still require separate exact-text review.",
+    }
 
 
 @router.get("/memory/curation")
@@ -1267,12 +1332,13 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
-        "schema_version": 4,
+        "schema_version": 5,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
         "messages": messages,
         "memories": memory.list(500),
+        "memory_suppressions": memory.list_suppressions(500),
         "memory_curation": curator.list(200),
         "proposals": proposals.list(),
         "settings": db.get_settings(),
@@ -1280,7 +1346,7 @@ async def export_data() -> dict[str, Any]:
             {key: value for key, value in public_provider(row, "").items() if key != "active"}
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys, the credential encryption key, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are audit data only and are never restored by import.",
+        "note": "Provider API keys, the credential encryption key, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
     }
 
 
@@ -1293,19 +1359,20 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
     if encoded_size > 8_000_000:
         raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
-    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3, 4}:
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3, 4, 5}:
         raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
 
     sessions_in = payload.get("sessions", [])
     messages_in = payload.get("messages", [])
     memories_in = payload.get("memories", [])
+    memory_suppressions_in = payload.get("memory_suppressions", [])
     memory_curation_in = payload.get("memory_curation", [])
     memory_edges_in = payload.get("memory_edges", [])
     proposals_in = payload.get("proposals", [])
-    if not all(isinstance(items, list) for items in (sessions_in, messages_in, memories_in, memory_curation_in, memory_edges_in, proposals_in)):
+    if not all(isinstance(items, list) for items in (sessions_in, messages_in, memories_in, memory_suppressions_in, memory_curation_in, memory_edges_in, proposals_in)):
         raise HTTPException(status_code=400, detail="Export collections must be JSON arrays.")
-    if len(sessions_in) > 500 or len(messages_in) > 10_000 or len(memories_in) > 2_000 or len(memory_curation_in) > 200 or len(memory_edges_in) > 500 or len(proposals_in) > 200:
-        raise HTTPException(status_code=413, detail="Export exceeds import limits (500 sessions, 10,000 messages, 2,000 memories, 200 curation records, 500 graph edges, 200 skills).")
+    if len(sessions_in) > 500 or len(messages_in) > 10_000 or len(memories_in) > 2_000 or len(memory_suppressions_in) > 500 or len(memory_curation_in) > 200 or len(memory_edges_in) > 500 or len(proposals_in) > 200:
+        raise HTTPException(status_code=413, detail="Export exceeds import limits (500 sessions, 10,000 messages, 2,000 memories, 500 suppressions, 200 curation records, 500 graph edges, 200 skills).")
 
     # Validate the entire package before writing anything. Imported message/tool
     # traces are not replayed: only plain user/assistant text is restored.
@@ -1350,6 +1417,21 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
                 raise ValueError("Memory tags must be a list of at most eight strings.")
             clean_memories.append((item["content"], tags))
 
+        clean_suppressions: list[tuple[str, str]] = []
+        seen_suppressions: set[str] = set()
+        for item in memory_suppressions_in:
+            if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+                raise ValueError("Each memory suppression must contain text and a content hash.")
+            content = item["content"].strip()
+            if not content or len(content) > 20_000:
+                raise ValueError("Suppression text must contain up to 20,000 characters.")
+            content_hash = memory_content_hash(content)
+            if item.get("content_hash") != content_hash:
+                raise ValueError("Memory suppression content hash does not match its text.")
+            if content_hash not in seen_suppressions:
+                seen_suppressions.add(content_hash)
+                clean_suppressions.append((content_hash, content))
+
         clean_proposals: list[dict[str, Any]] = []
         imported_names: set[str] = set()
         for item in proposals_in:
@@ -1387,6 +1469,12 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     created_sessions: list[str] = []
     created_memories: list[str] = []
     created_proposals: list[str] = []
+    created_suppressions: list[str] = []
+    suppressed_memories = 0
+    known_suppression_hashes = {content_hash for content_hash, _ in clean_suppressions}
+    known_suppression_hashes.update(
+        row["content_hash"] for row in db.query("SELECT content_hash FROM memory_suppressions")
+    )
     try:
         now = utc_now()
         for session_id, title in session_entries:
@@ -1397,7 +1485,14 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         for content, tags in clean_memories:
             # Imports are data, not proof of user review. Preserve their text
             # for inspection but require explicit trust before model recall.
-            item = memory.add(content, tags, source="import", trust="auto")
+            if memory_content_hash(content) in known_suppression_hashes:
+                suppressed_memories += 1
+                continue
+            try:
+                item = memory.add(content, tags, source="import", trust="auto")
+            except MemorySuppressedError:
+                suppressed_memories += 1
+                continue
             created_memories.append(item["id"])
         imported_skills = 0
         for item in clean_proposals:
@@ -1411,6 +1506,10 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
             imported_skills += 1
         if safe_settings:
             db.set_settings(safe_settings)
+        if clean_suppressions:
+            # Apply restrictions last in one atomic store transaction. Matching
+            # existing rows are quarantined; no imported trust is restored.
+            created_suppressions = memory.restore_suppressions(clean_suppressions)
     except Exception as exc:
         for proposal_id in created_proposals:
             db.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
@@ -1418,11 +1517,18 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
             memory.delete(memory_id)
         for session_id in created_sessions:
             db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        for content_hash in created_suppressions:
+            db.execute("DELETE FROM memory_suppressions WHERE content_hash = ?", (content_hash,))
         if isinstance(exc, (ValueError, TypeError)):
             raise HTTPException(status_code=400, detail=f"Import was rolled back: {exc}") from exc
         raise
 
     imported = {"sessions": len(created_sessions), "messages": len(clean_messages), "memories": len(created_memories), "skills_pending_review": imported_skills, "messages_skipped": skipped_messages}
+    if clean_suppressions:
+        imported["suppressions_restored"] = len(created_suppressions)
+        imported["suppressions_already_present"] = len(clean_suppressions) - len(created_suppressions)
+    if suppressed_memories:
+        imported["memories_suppressed"] = suppressed_memories
     if memory_curation_in:
         imported["memory_curation_skipped"] = len(memory_curation_in)
     if memory_edges_in:
@@ -1430,7 +1536,7 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     event = db.add_event("data_imported", "Local data imported", json.dumps(imported))
     await manager.broadcast({"type": "data_imported", "counts": imported})
     await manager.broadcast({"type": "activity", "event": event})
-    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, active skill status, memory trust, feedback, curation history, graph edges, and the automatic-organizer setting were not imported. Memories and skills were added as pending review; only fresh non-traversable lexical candidates may be computed locally."}
+    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, active skill status, memory trust, feedback, curation history, graph edges, and the automatic-organizer setting were not imported. Exact-text suppression restrictions were restored and matching memories skipped. Other memories and skills were added as pending review; only fresh non-traversable lexical candidates may be computed locally."}
 
 
 app.include_router(router)
