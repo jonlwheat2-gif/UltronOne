@@ -188,6 +188,44 @@ def test_conflict_suggestions_are_narrow_and_require_explicit_resolution(tmp_pat
     assert quarantine_id not in {row["id"] for row in store.recall("concise updates cobalt", depth=2)}
 
 
+def test_normalized_suppression_and_allow_scan_past_the_first_250_rows(tmp_path) -> None:
+    db = Database(tmp_path / "late-suppression.db")
+    store = MemoryStore(db)
+    now = utc_now()
+    canonical = "Late normalized match needs suppression"
+    variants = [canonical, "  LATE   normalized MATCH needs   suppression  "]
+    with db.transaction() as conn:
+        for index in range(250):
+            conn.execute(
+                "INSERT INTO memories(id, content, tags, source, trust, trust_reason, created_at, updated_at, last_used_at) "
+                "VALUES (?, ?, '[]', 'user', 'auto', 'pending_user_review', ?, ?, ?)",
+                (f"filler-{index}", f"Unrelated filler fact {index}", now, now, now),
+            )
+        for index, content in enumerate(variants):
+            conn.execute(
+                "INSERT INTO memories(id, content, tags, source, trust, trust_reason, reviewed_at, created_at, updated_at, last_used_at) "
+                "VALUES (?, ?, '[]', 'user', 'trusted', 'explicit_user', ?, ?, ?, ?)",
+                (f"late-match-{index}", content, now, now, now, now),
+            )
+
+    # Both matches are beyond the first 250-row page; the second also proves
+    # scanning does not stop after finding the first match in the next page.
+    result = store.suppress_text(canonical)
+    assert result["matched_count"] == 2
+    assert {item["id"] for item in result["items"]} == {"late-match-0", "late-match-1"}
+    rows = db.query("SELECT * FROM memories WHERE id LIKE 'late-match-%' ORDER BY id")
+    assert len(rows) == 2
+    assert all(row["trust"] == "untrusted" and row["trust_reason"] == "user_do_not_remember" for row in rows)
+    assert db.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"] == 1
+
+    content_hash = memory_content_hash(canonical)
+    allowed = store.allow_suppression(content_hash, canonical)
+    assert allowed is not None
+    assert db.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"] == 0
+    rows = db.query("SELECT * FROM memories WHERE id LIKE 'late-match-%' ORDER BY id")
+    assert all(row["trust"] == "untrusted" and row["trust_reason"] == "suppression_allowed_requires_review" for row in rows)
+
+
 def test_demo_do_not_remember_never_saves_and_blocks_retry(client: TestClient, session_id: str) -> None:
     content = "Do not remember demo unique quill preference"
     created = client.post("/api/memories", json={"content": content, "tags": []})
