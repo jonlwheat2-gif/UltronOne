@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from backend.agent import AgentRuntime
 from backend.database import Database
 from backend.evolution import ProposalStore
-from backend.memory import MemoryStore, document_revision, memory_risks
+from backend.memory import MemoryStore, MemorySuppressedError, document_revision, memory_risks
 from backend.security import CredentialVault
 from backend.tools import ToolContext, ToolRegistry
 
@@ -110,6 +110,76 @@ def test_schema_two_rows_fail_closed_during_current_migration(tmp_path) -> None:
     assert reopened.query_one("PRAGMA user_version")[0] == 5
     assert reopened.query_one("SELECT trust FROM memories WHERE id = 'old'")[0] == "auto"
     assert len(reopened.query("SELECT version FROM schema_migrations")) == 5
+
+
+def test_schema_four_to_five_preserves_reviewed_data_and_reopens_without_replaying_demotions(tmp_path) -> None:
+    path = tmp_path / "version-four.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE memories (
+            id TEXT PRIMARY KEY, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT 'user', trust TEXT NOT NULL DEFAULT 'auto',
+            trust_reason TEXT NOT NULL DEFAULT '', reviewed_at TEXT,
+            reinforcement REAL NOT NULL DEFAULT 0, feedback_count INTEGER NOT NULL DEFAULT 0,
+            feedback_signal TEXT NOT NULL DEFAULT '', last_feedback_at TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT
+        );
+        CREATE INDEX idx_memories_trust ON memories(trust);
+        CREATE TABLE memory_edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            target_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            relation TEXT NOT NULL, weight REAL NOT NULL DEFAULT 1.0,
+            created_at TEXT NOT NULL, UNIQUE(source_id, target_id, relation)
+        );
+        INSERT INTO memories(
+            id, content, tags, source, trust, trust_reason, reviewed_at,
+            reinforcement, feedback_count, feedback_signal, last_feedback_at,
+            created_at, updated_at, last_used_at
+        ) VALUES (
+            'v4-trusted', 'Reviewed v4 cobalt fact', '[]', 'user', 'trusted',
+            'explicit_user', '2024-01-02T00:00:00+00:00', 1.5, 2, 'helpful',
+            '2024-01-02T00:00:00+00:00', '2024-01-01T00:00:00+00:00',
+            '2024-01-02T00:00:00+00:00', '2024-01-02T00:00:00+00:00'
+        ), (
+            'v4-neighbor', 'Reviewed v4 neighbor fact', '[]', 'user', 'trusted',
+            'explicit_user', '2024-01-02T00:00:00+00:00', 0, 0, '', NULL,
+            '2024-01-01T00:00:00+00:00', '2024-01-02T00:00:00+00:00',
+            '2024-01-02T00:00:00+00:00'
+        );
+        INSERT INTO memory_edges(source_id, target_id, relation, weight, created_at)
+        VALUES ('v4-trusted', 'v4-neighbor', 'related', 1.0, '2024-01-02T00:00:00+00:00');
+        PRAGMA user_version = 4;
+        """
+    )
+    conn.close()
+
+    db = Database(path)
+    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"] == 0
+    migrated = db.query_one("SELECT * FROM memories WHERE id = 'v4-trusted'")
+    assert migrated["trust"] == "trusted"
+    assert migrated["trust_reason"] == "explicit_user"
+    assert migrated["reinforcement"] == 1.5
+    assert migrated["feedback_count"] == 2
+    assert db.query_one("SELECT relation FROM memory_edges WHERE source_id = 'v4-trusted'")[0] == "related"
+
+    # Reopening v5 must not replay the v3 trust demotion or v4 edge conversion.
+    reopened = Database(path)
+    preserved = reopened.query_one("SELECT * FROM memories WHERE id = 'v4-trusted'")
+    assert preserved["trust"] == "trusted" and preserved["reviewed_at"] == migrated["reviewed_at"]
+    assert reopened.query_one("SELECT relation FROM memory_edges WHERE source_id = 'v4-trusted'")[0] == "related"
+    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
+
+    store = MemoryStore(reopened)
+    suppressed = store.suppress("v4-trusted", "Reviewed v4 cobalt fact")
+    assert suppressed is not None and suppressed["suppressed"] is True
+    with pytest.raises(MemorySuppressedError):
+        store.add("Reviewed v4 cobalt fact")
+    final = Database(path)
+    assert final.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"] == 1
+    assert final.query_one("SELECT trust_reason FROM memories WHERE id = 'v4-trusted'")[0] == "user_do_not_remember"
 
 
 @pytest.mark.asyncio

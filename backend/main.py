@@ -40,6 +40,7 @@ from .config import (
 )
 from .data_lifecycle import DataLifecycle
 from .database import Database, utc_now
+from .desktop.inventory import network_inventory
 from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
@@ -194,6 +195,15 @@ class ReminderPayload(BaseModel):
     kind: str = "reminder"
 
 
+class ReminderEditPayload(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    due_at: datetime
+
+
+class ReminderSnoozePayload(BaseModel):
+    minutes: int = Field(ge=1, le=10_080)
+
+
 class TimerPayload(BaseModel):
     seconds: int = Field(ge=1, le=31_536_000)
     label: str = Field(default="Timer", min_length=1, max_length=200)
@@ -279,9 +289,15 @@ async def lifespan(app: FastAPI):
                 if any(removed.values()):
                     await manager.broadcast({"type": "data_retention", "removed": removed})
             for item in reminders.pop_due():
-                event = db.add_event("reminder_due", f"{item['kind'].title()} due · {item['title']}", item["due_at"])
+                # The service commits the transition and its one history row
+                # atomically. Retries carry no activity member and therefore
+                # cannot duplicate the activity stream.
+                event = item.pop("activity", None)
+                if event:
+                    await manager.broadcast({"type": "activity", "event": event})
+                # Due rows are retried until a user explicitly acknowledges
+                # them in a connected app; a closed app does not lose them.
                 await manager.broadcast({"type": "reminder_due", "reminder": item})
-                await manager.broadcast({"type": "activity", "event": event})
             await asyncio.sleep(1)
 
     reminder_task = asyncio.create_task(watch_reminders(), name="ultron-reminder-watcher")
@@ -1170,6 +1186,14 @@ async def desktop_system(request: Request, include_processes: bool = False) -> d
     return result
 
 
+@router.get("/desktop/network-inventory")
+async def desktop_network_inventory(request: Request, include_connections: bool = False) -> dict[str, Any]:
+    require_desktop_feature("network-auditor", native_requested(request))
+    # Explicit user request only. The implementation observes local OS tables;
+    # it never sends packets, performs DNS lookups, or scans remote targets.
+    return await asyncio.to_thread(network_inventory, include_connections=include_connections)
+
+
 @router.post("/desktop/open-app")
 async def launch_desktop_app(payload: AppLaunchPayload, request: Request) -> dict[str, Any]:
     native_shell = native_requested(request)
@@ -1201,6 +1225,12 @@ async def list_desktop_reminders() -> dict[str, Any]:
     return {"reminders": reminders.list()}
 
 
+@router.get("/desktop/reminders/due")
+async def list_due_desktop_reminders() -> dict[str, Any]:
+    # HTTP recovery complements WebSocket retries after a restart or reconnect.
+    return {"reminders": reminders.due(), "delivery": "persistent_until_acknowledged"}
+
+
 @router.post("/desktop/reminders", status_code=201)
 async def create_desktop_reminder(payload: ReminderPayload, request: Request) -> dict[str, Any]:
     require_desktop_feature("reminder", native_requested(request))
@@ -1208,6 +1238,49 @@ async def create_desktop_reminder(payload: ReminderPayload, request: Request) ->
         item = reminders.create(payload.title, payload.due_at, payload.kind)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await manager.broadcast({"type": "reminders_changed", "reminder": item})
+    return {"reminder": item}
+
+
+@router.patch("/desktop/reminders/{reminder_id}")
+async def edit_desktop_reminder(reminder_id: str, payload: ReminderEditPayload, request: Request) -> dict[str, Any]:
+    existing = reminders.get(reminder_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Reminder not found.")
+    require_desktop_feature("quick-timer" if existing["kind"] == "timer" else "reminder", native_requested(request))
+    try:
+        item = reminders.edit(reminder_id, payload.title, payload.due_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=409, detail="Only scheduled or due reminders can be edited.")
+    await manager.broadcast({"type": "reminders_changed", "reminder": item})
+    return {"reminder": item}
+
+
+@router.post("/desktop/reminders/{reminder_id}/snooze")
+async def snooze_desktop_reminder(reminder_id: str, payload: ReminderSnoozePayload, request: Request) -> dict[str, Any]:
+    existing = reminders.get(reminder_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Reminder not found.")
+    require_desktop_feature("quick-timer" if existing["kind"] == "timer" else "reminder", native_requested(request))
+    try:
+        item = reminders.snooze(reminder_id, payload.minutes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=409, detail="Cancelled reminders cannot be snoozed.")
+    await manager.broadcast({"type": "reminders_changed", "reminder": item})
+    return {"reminder": item}
+
+
+@router.post("/desktop/reminders/{reminder_id}/delivered")
+async def acknowledge_desktop_reminder(reminder_id: str) -> dict[str, Any]:
+    # Acknowledgment remains available even if the feature was disabled after
+    # the item became due, so a connected client can always drain the outbox.
+    item = reminders.acknowledge(reminder_id)
+    if item is None:
+        raise HTTPException(status_code=409, detail="Reminder is not awaiting delivery acknowledgment.")
     await manager.broadcast({"type": "reminders_changed", "reminder": item})
     return {"reminder": item}
 
@@ -1226,7 +1299,7 @@ async def create_desktop_timer(payload: TimerPayload, request: Request) -> dict[
 @router.delete("/desktop/reminders/{reminder_id}")
 async def cancel_desktop_reminder(reminder_id: str) -> dict[str, Any]:
     if not reminders.cancel(reminder_id):
-        raise HTTPException(status_code=404, detail="Scheduled reminder not found.")
+        raise HTTPException(status_code=404, detail="Scheduled or due reminder not found.")
     await manager.broadcast({"type": "reminders_changed", "reminder_id": reminder_id})
     return {"cancelled": True, "id": reminder_id}
 

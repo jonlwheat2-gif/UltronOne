@@ -756,6 +756,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .hud-composer input { flex: 1; min-width: 0; min-height: 24px; padding: 2px; border: 0; background: none; box-shadow: none; font-size: 9px; }
 .hud-composer button { display: flex; padding: 4px; border: 0; background: none; color: var(--accent); }
 .hud-shortcut { margin-top: 5px; color: #3f424b; font-family: var(--mono); font-size: 6px; letter-spacing: 0.08em; text-align: center; }
+.hud-due-reminders { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 6px; min-height: 30px; margin: 7px 0; padding: 5px 7px; border: 1px solid rgba(var(--amber-rgb), .35); border-radius: 8px; background: rgba(var(--amber-rgb), .07); color: var(--amber); font-size: 9px; }
+.hud-due-reminders span { flex: 1; }
 .hud-page--acting { border-color: rgba(var(--amber-rgb), 0.45); }
 .hud-page--responding { border-color: rgba(var(--cyan-rgb), 0.4); }
 
@@ -854,4 +856,71 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+}
+
+/* Persistent reminder delivery and explicit local inventory */
+.due-reminder-tray {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  display: grid;
+  gap: 10px;
+  width: min(430px, calc(100vw - 32px));
+  max-height: min(70vh, 720px);
+  padding: 14px;
+  overflow-y: auto;
+  border: 1px solid rgba(var(--amber-rgb), .42);
+  border-radius: 14px;
+  background: rgba(18, 20, 25, .97);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .48);
+  backdrop-filter: blur(18px);
+}
+.due-reminder-tray__heading { display: flex; align-items: flex-start; gap: 10px; }
+.due-reminder-tray__heading > div { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; }
+.due-reminder-tray__heading > div > svg { color: var(--amber); }
+.due-reminder-tray__heading > div > span { flex-basis: 100%; color: var(--muted); font-size: 11px; }
+.due-reminder-tray__note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.due-reminder-tray__list { display: grid; gap: 10px; }
+.due-reminder-card { padding: 12px; border: 1px solid rgba(var(--amber-rgb), .25); border-radius: 10px; background: var(--panel-raised); }
+.due-reminder-card__top { display: flex; align-items: flex-start; gap: 9px; }
+.due-reminder-card__top > div:nth-child(2) { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.due-reminder-card__top strong { overflow-wrap: anywhere; font-size: 13px; }
+.due-reminder-card__top span { color: var(--muted); font-size: 11px; }
+.due-reminder-card__actions, .reminder-item__actions, .reminder-edit-form { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.due-reminder-card__actions { margin-top: 12px; }
+.due-reminder-card__edit { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
+.due-reminder-card__edit > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.due-reminder-card__edit input, .reminder-edit-form input { width: 100%; }
+.form-error { color: var(--red); font-size: 12px; }
+.reminder-delivery-note, .network-inventory-panel__intro, .inventory-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.reminder-item { flex-wrap: wrap; }
+.reminder-item--due { border-color: rgba(var(--amber-rgb), .32); background: rgba(var(--amber-rgb), .045); }
+.reminder-item__actions { margin-left: auto; }
+.reminder-item__actions .secondary-button, .due-reminder-card__actions .secondary-button { min-height: 30px; padding: 5px 9px; font-size: 11px; }
+.reminder-edit-form { flex-basis: 100%; padding-top: 10px; }
+.reminder-edit-form input { flex: 1 1 160px; width: auto; }
+.network-inventory-panel { margin-top: 18px; padding: 17px; }
+.network-inventory-panel__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; }
+.network-inventory-panel__controls .checkbox-field { align-items: flex-start; }
+.network-inventory-panel__controls .checkbox-field input { margin-top: 3px; }
+.network-inventory-panel__controls .primary-button { margin-left: auto; }
+.network-inventory-result { display: grid; gap: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.network-inventory-result__meta { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 11px; }
+.network-inventory-result__meta span { display: inline-flex; align-items: center; gap: 5px; }
+.inventory-warning { display: flex; gap: 9px; padding: 11px; border: 1px solid rgba(var(--amber-rgb), .3); border-radius: 8px; color: var(--amber); font-size: 12px; }
+.inventory-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.inventory-grid > div, .inventory-connections { min-width: 0; }
+.inventory-grid h4, .inventory-connections h4 { margin: 0 0 8px; font-size: 13px; }
+.inventory-connections h4 span { margin-left: 8px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.inventory-row { display: grid; gap: 3px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.inventory-row strong, .inventory-row small { overflow-wrap: anywhere; }
+.inventory-row span, .inventory-row small { color: var(--muted); }
+.inventory-row small { font-size: 11px; }
+.inventory-refresh { justify-self: start; }
+@media (max-width: 760px) {
+  .due-reminder-tray { right: 16px; bottom: 16px; }
+  .inventory-grid { grid-template-columns: 1fr; }
+  .network-inventory-panel__controls .primary-button { margin-left: 0; }
+  .reminder-item__actions { flex-basis: 100%; margin-left: 0; }
 }

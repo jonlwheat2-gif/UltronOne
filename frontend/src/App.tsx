@@ -22,7 +22,9 @@ import {
 } from 'lucide-react'
 import { api, getApiToken, prepareApi, webSocketUrl } from './api'
 import CoreOrb from './components/CoreOrb'
+import DueReminderTray from './components/DueReminderTray'
 import { isNativeShell, nativeInvoke } from './native'
+import { claimReminderPresentation, clearReminderPresentations, reminderPresentationKey, upsertReminder, withoutReminder } from './reminderUtils'
 import ChatPage from './pages/ChatPage'
 import DesktopPage from './pages/DesktopPage'
 import EvolutionPage from './pages/EvolutionPage'
@@ -37,6 +39,7 @@ import type {
   Message,
   Page,
   Provider,
+  Reminder,
   Session,
   Settings,
   Stats,
@@ -126,12 +129,17 @@ export default function App() {
   const [activeRun, setActiveRun] = useState<string | null>(null)
   const [streaming, setStreaming] = useState<{ content: string; runId: string } | null>(null)
   const [dataVersion, setDataVersion] = useState(0)
+  const [dueReminders, setDueReminders] = useState<Reminder[]>([])
+  const [dismissedDueReminders, setDismissedDueReminders] = useState<Set<string>>(new Set())
+  const [reminderBusyId, setReminderBusyId] = useState('')
   const [prefill, setPrefill] = useState('')
   const [mobileNav, setMobileNav] = useState(false)
   const [loading, setLoading] = useState(true)
   const [fatalError, setFatalError] = useState('')
   const [toast, setToast] = useState<{ id: number; message: string; kind: 'success' | 'error' } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
+  const presentedRemindersRef = useRef<Set<string>>(new Set())
+  const dueRefreshSequenceRef = useRef(0)
   const activeSessionRef = useRef(activeSessionId)
   const handlerRef = useRef<(event: WSEvent) => void>(() => undefined)
   activeSessionRef.current = activeSessionId
@@ -197,15 +205,25 @@ export default function App() {
     }
   }, [])
 
+  const refreshDueReminders = useCallback(async () => {
+    const sequence = ++dueRefreshSequenceRef.current
+    try {
+      const result = await api.dueReminders()
+      if (sequence === dueRefreshSequenceRef.current) setDueReminders(result.reminders)
+    } catch {
+      // The socket retry and the next explicit refresh remain available.
+    }
+  }, [])
+
   const onDataChange = useCallback(() => {
     setDataVersion((version) => version + 1)
     void refreshStats()
   }, [refreshStats])
 
   const onImported = useCallback(async () => {
-    await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents()])
+    await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents(), refreshDueReminders()])
     onDataChange()
-  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, onDataChange])
+  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, refreshDueReminders, onDataChange])
 
   useEffect(() => {
     let mounted = true
@@ -214,7 +232,7 @@ export default function App() {
       setFatalError('')
       try {
         await prepareApi()
-        await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents()])
+        await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents(), refreshDueReminders()])
       } catch (error) {
         if (mounted) setFatalError(error instanceof Error ? error.message : 'The local runtime could not be started.')
       } finally {
@@ -223,7 +241,7 @@ export default function App() {
     }
     void initialize()
     return () => { mounted = false }
-  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents])
+  }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, refreshDueReminders])
 
   const loadMessages = useCallback(async (sessionId: string) => {
     try {
@@ -240,6 +258,40 @@ export default function App() {
     if (activeSessionId) void loadMessages(activeSessionId)
   }, [activeSessionId, loadMessages])
 
+  const reminderAction = useCallback(async (id: string, action: 'acknowledge' | 'snooze5' | 'snooze15' | 'cancel' | 'edit', title?: string, dueAt?: string) => {
+    setReminderBusyId(id)
+    try {
+      let reminder: Reminder
+      if (action === 'acknowledge') reminder = (await api.acknowledgeReminder(id)).reminder
+      else if (action === 'cancel') {
+        await api.cancelReminder(id)
+        setDueReminders((current) => withoutReminder(current, id))
+        setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
+        clearReminderPresentations(presentedRemindersRef.current, id)
+        void refreshDueReminders()
+        notify('Reminder cancelled.')
+        onDataChange()
+        return true
+      } else if (action === 'edit') {
+        if (title === undefined || dueAt === undefined) throw new Error('Reminder title and due time are required.')
+        reminder = (await api.editReminder(id, title, dueAt)).reminder
+      } else reminder = (await api.snoozeReminder(id, action === 'snooze5' ? 5 : 15)).reminder
+      setDueReminders((current) => withoutReminder(current, id))
+      setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
+      clearReminderPresentations(presentedRemindersRef.current, id)
+      void refreshDueReminders()
+      notify(action === 'acknowledge' ? 'Reminder marked delivered.' : action === 'edit' ? 'Reminder updated.' : 'Reminder snoozed.')
+      onDataChange()
+      return true
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not update reminder.', 'error')
+      await refreshDueReminders()
+      return false
+    } finally {
+      setReminderBusyId('')
+    }
+  }, [notify, onDataChange, refreshDueReminders])
+
   const handleEvent = useCallback((event: WSEvent) => {
     const belongsToActive = !event.session_id || event.session_id === activeSessionRef.current
     switch (event.type) {
@@ -247,6 +299,7 @@ export default function App() {
         setConnection('online')
         void refreshProviders()
         void refreshStats()
+        void refreshDueReminders()
         if (activeSessionRef.current) void loadMessages(activeSessionRef.current)
         setRunning(false)
         break
@@ -310,15 +363,35 @@ export default function App() {
       case 'knowledge_changed':
       case 'knowledge_reviewed':
       case 'desktop_changed':
-      case 'reminders_changed':
         onDataChange()
         break
-      case 'reminder_due': {
-        const reminder = event.reminder
-        notify(`${reminder?.kind === 'timer' ? 'Timer' : 'Reminder'}: ${reminder?.title}`)
-        if (!hudMode && 'Notification' in window && Notification.permission === 'granted') new Notification('ULTRON ONE', { body: reminder?.title })
-        if (!hudMode && isNativeShell()) void nativeInvoke('native_notify', { title: 'ULTRON ONE', body: reminder?.title || 'Reminder due' }).catch(() => undefined)
+      case 'reminders_changed': {
+        const changedId = event.reminder?.id || event.reminder_id
+        if (changedId) {
+          clearReminderPresentations(presentedRemindersRef.current, changedId)
+          setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${changedId}:`))))
+        }
+        if (event.reminder?.status === 'due') setDueReminders((current) => upsertReminder(current, event.reminder))
+        else if (changedId) setDueReminders((current) => withoutReminder(current, changedId))
+        void refreshDueReminders()
         onDataChange()
+        break
+      }
+      case 'reminder_due': {
+        const reminder = event.reminder as Reminder | undefined
+        if (!reminder?.id || reminder.status !== 'due') break
+        setDueReminders((current) => upsertReminder(current, reminder))
+        if (claimReminderPresentation(presentedRemindersRef.current, reminder)) {
+          notify(`${reminder.kind === 'timer' ? 'Timer' : 'Reminder'}: ${reminder.title}`)
+          // OS/browser notification APIs are best-effort presentation hints,
+          // not acknowledgment. Only the explicit tray action marks delivered.
+          if (!hudMode && 'Notification' in window && Notification.permission === 'granted') {
+            try { new Notification('ULTRON ONE', { body: reminder.title }) } catch { /* Tray remains available. */ }
+          }
+          if (!hudMode && isNativeShell()) void nativeInvoke('native_notify', { title: 'ULTRON ONE', body: reminder.title }).catch(() => undefined)
+          onDataChange()
+          void refreshDueReminders()
+        }
         break
       }
       case 'run_completed':
@@ -338,6 +411,7 @@ export default function App() {
         if (event.settings) setSettings(event.settings)
         break
       case 'data_cleared':
+      case 'data_imported':
       case 'data_retention':
         void onImported()
         break
@@ -347,7 +421,7 @@ export default function App() {
       default:
         break
     }
-  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, loadMessages, onDataChange, onImported])
+  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, refreshDueReminders, loadMessages, onDataChange, onImported])
   handlerRef.current = handleEvent
 
   useEffect(() => {
@@ -492,6 +566,11 @@ export default function App() {
   const activeSession = sessions.find((session) => session.id === activeSessionId)
   const activeProvider = providers.find((provider) => provider.id === settings.active_provider) || providers[0]
   const navigate = useCallback((next: Page) => { setPage(next); setMobileNav(false) }, [])
+  const visibleDueReminders = dueReminders.filter((reminder) => !dismissedDueReminders.has(reminderPresentationKey(reminder)))
+  const dismissDueReminder = useCallback((id: string) => {
+    const reminder = dueReminders.find((item) => item.id === id)
+    if (reminder) setDismissedDueReminders((current) => new Set([...current, reminderPresentationKey(reminder)]))
+  }, [dueReminders])
 
   if (loading) {
     return <div className="boot-screen"><div className="boot-screen__brand"><BrandMark /><span>ULTRON <b>ONE</b></span></div><CoreOrb state="thinking" energy={0.65} compact /><div className="eyebrow">INITIALIZING LOCAL RUNTIME</div><p>Bringing memory, tools, and provider vault online…</p></div>
@@ -502,7 +581,7 @@ export default function App() {
   }
 
   if (hudMode) {
-    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
+    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} dueReminderCount={dueReminders.length} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
   }
 
   return (
@@ -531,6 +610,7 @@ export default function App() {
           {page === 'chat' && <CoreRail state={coreState} running={running} connection={connection} provider={activeProvider} stats={stats} activities={activities} onNavigate={navigate} />}
         </div>
       </div>
+      <DueReminderTray reminders={visibleDueReminders} busyId={reminderBusyId} onAcknowledge={(id) => reminderAction(id, 'acknowledge')} onSnooze={(id, minutes) => reminderAction(id, minutes === 5 ? 'snooze5' : 'snooze15')} onEdit={(id, title, dueAt) => reminderAction(id, 'edit', title, dueAt)} onCancel={(id) => reminderAction(id, 'cancel')} onOpenDesktop={() => navigate('desktop')} onDismiss={dismissDueReminder} />
       {toast && <div key={toast.id} className={`toast toast--${toast.kind} toast-enter`} role="status">{toast.kind === 'error' ? <WifiOff size={16} /> : <CheckCircle2 size={16} />}<span>{toast.message}</span><button onClick={() => setToast(null)}><X size={14} /></button></div>}
     </div>
   )

@@ -222,7 +222,48 @@ export interface Reminder {
   kind: 'reminder' | 'timer'
   due_at: string
   created_at: string
-  status: 'scheduled' | 'delivered' | 'cancelled'
+  status: 'scheduled' | 'due' | 'delivered' | 'cancelled'
+}
+
+export interface NetworkInventory {
+  captured_at: string
+  mode: 'read-only-local'
+  active_checks: false
+  interfaces: Array<{
+    name: string
+    is_up: boolean
+    mtu: number
+    speed_mbps: number
+    addresses: Array<{ family: string; address: string }>
+  }>
+  listeners: Array<{
+    protocol: 'TCP' | 'UDP'
+    state: 'listening' | 'bound'
+    address: string
+    port: number
+    scope: string
+    exposure: string
+    pid: number | null
+    process: string
+  }>
+  connections: Array<{
+    protocol: 'TCP' | 'UDP'
+    local: { address: string; port: number | null }
+    remote: { address: string; port: number; scope: string }
+    pid: number | null
+    process: string
+  }>
+  connections_included: boolean
+  io_counters: {
+    bytes_sent: number
+    bytes_received: number
+    packets_sent: number
+    packets_received: number
+    errors_in: number
+    errors_out: number
+  } | null
+  error: string
+  note: string
 }
 
 export interface NativeRuntimeStatus {

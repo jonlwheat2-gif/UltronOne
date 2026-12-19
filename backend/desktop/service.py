@@ -9,7 +9,7 @@ from ..database import Database, utc_now
 from .catalog import FEATURES, FEATURE_MAP
 
 # Only controls backed by real implementation in this pass may be toggled.
-CONTROLLABLE_NATIVE = {"system-monitor", "open-app", "weather-report", "reminder", "quick-timer"}
+CONTROLLABLE_NATIVE = {"system-monitor", "open-app", "weather-report", "reminder", "quick-timer", "network-auditor"}
 
 
 class DesktopService:
@@ -32,7 +32,7 @@ class DesktopService:
             return True
         if feature["id"] in {"reminder", "quick-timer"}:
             return True
-        if feature["id"] == "system-monitor":
+        if feature["id"] in {"system-monitor", "network-auditor"}:
             return importlib.util.find_spec("psutil") is not None
         if feature["id"] == "open-app":
             return platform.system() == "Windows"

@@ -1,4 +1,4 @@
-import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, KnowledgeDocumentDetail, MemoryCurationProposal, MemoryGraph, MemoryItem, MemorySuppression, Message, Proposal, Provider, Session, Settings, Stats } from './types'
+import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, KnowledgeDocumentDetail, MemoryCurationProposal, MemoryGraph, MemoryItem, MemorySuppression, Message, NetworkInventory, Proposal, Provider, Reminder, Session, Settings, Stats } from './types'
 import { isNativeShell, nativeInvoke } from './native'
 
 const TOKEN_KEY = 'ultron-one-api-token'
@@ -113,11 +113,16 @@ export const api = {
   desktopStatus: () => request<DesktopStatus>('/desktop/status'),
   setDesktopFeature: (featureId: string, enabled: boolean) => request<{ feature: any }>('/desktop/features', json('PATCH', { feature_id: featureId, enabled })),
   desktopSystem: (includeProcesses = false) => request<any>(`/desktop/system${includeProcesses ? '?include_processes=true' : ''}`),
+  networkInventory: (includeConnections = false) => request<NetworkInventory>(`/desktop/network-inventory${includeConnections ? '?include_connections=true' : ''}`),
   openApp: (alias: string) => request<any>('/desktop/open-app', json('POST', { alias })),
   weather: (location: string) => request<any>('/desktop/weather', json('POST', { location })),
-  reminders: () => request<{ reminders: import('./types').Reminder[] }>('/desktop/reminders'),
-  createReminder: (title: string, dueAt: string) => request<{ reminder: import('./types').Reminder }>('/desktop/reminders', json('POST', { title, due_at: dueAt, kind: 'reminder' })),
-  createTimer: (seconds: number, label: string) => request<{ reminder: import('./types').Reminder }>('/desktop/timers', json('POST', { seconds, label })),
+  reminders: () => request<{ reminders: Reminder[] }>('/desktop/reminders'),
+  dueReminders: () => request<{ reminders: Reminder[]; delivery: string }>('/desktop/reminders/due'),
+  createReminder: (title: string, dueAt: string) => request<{ reminder: Reminder }>('/desktop/reminders', json('POST', { title, due_at: dueAt, kind: 'reminder' })),
+  editReminder: (id: string, title: string, dueAt: string) => request<{ reminder: Reminder }>(`/desktop/reminders/${id}`, json('PATCH', { title, due_at: dueAt })),
+  snoozeReminder: (id: string, minutes: number) => request<{ reminder: Reminder }>(`/desktop/reminders/${id}/snooze`, json('POST', { minutes })),
+  acknowledgeReminder: (id: string) => request<{ reminder: Reminder }>(`/desktop/reminders/${id}/delivered`, json('POST')),
+  createTimer: (seconds: number, label: string) => request<{ reminder: Reminder }>('/desktop/timers', json('POST', { seconds, label })),
   cancelReminder: (id: string) => request<{ cancelled: boolean }>(`/desktop/reminders/${id}`, json('DELETE')),
   export: () => request<Record<string, unknown>>('/export'),
   importData: (data: unknown) => request<any>('/import', json('POST', data)),
