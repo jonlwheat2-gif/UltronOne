@@ -95,6 +95,13 @@ class DataLifecycle:
                     f"DELETE FROM memories_fts WHERE id IN (SELECT id FROM memories{where})"
                 )
                 conn.execute(f"DELETE FROM memories{where}")
+                if scope == "memories":
+                    # An explicit full memory wipe also clears privacy choices;
+                    # retention and document-only clears leave them intact.
+                    removed["memory_suppressions"] = conn.execute(
+                        "SELECT COUNT(*) FROM memory_suppressions"
+                    ).fetchone()[0]
+                    conn.execute("DELETE FROM memory_suppressions")
             elif scope == "reminders":
                 removed["reminders"] = conn.execute("SELECT COUNT(*) FROM reminders").fetchone()[0]
                 conn.execute("DELETE FROM reminders")
@@ -120,6 +127,7 @@ class DataLifecycle:
             "runs",
             "memories",
             "memory_proposals",
+            "memory_suppressions",
             "providers",
             "proposals",
             "reminders",
@@ -135,7 +143,7 @@ class DataLifecycle:
             for table in (
                 "events", "reminders", "desktop_features", "proposals", "runs",
                 "messages", "sessions", "memory_proposal_targets", "memory_proposals",
-                "memory_edges", "memories_fts", "memories",
+                "memory_edges", "memories_fts", "memories", "memory_suppressions",
                 "providers", "settings",
             ):
                 conn.execute(f"DELETE FROM {table}")

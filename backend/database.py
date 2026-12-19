@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -109,6 +109,14 @@ CREATE TABLE IF NOT EXISTS memory_proposals (
     reviewed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memory_proposals_status ON memory_proposals(status, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_suppressions (
+    content_hash TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'user',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_suppressions_created ON memory_suppressions(created_at);
 
 CREATE TABLE IF NOT EXISTS memory_proposal_targets (
     proposal_id TEXT NOT NULL REFERENCES memory_proposals(id) ON DELETE CASCADE,

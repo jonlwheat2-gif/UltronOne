@@ -1,4 +1,4 @@
-import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, KnowledgeDocumentDetail, MemoryCurationProposal, MemoryGraph, MemoryItem, Message, Proposal, Provider, Session, Settings, Stats } from './types'
+import type { ActivityEvent, Capability, DesktopStatus, KnowledgeDocument, KnowledgeDocumentDetail, MemoryCurationProposal, MemoryGraph, MemoryItem, MemorySuppression, Message, Proposal, Provider, Session, Settings, Stats } from './types'
 import { isNativeShell, nativeInvoke } from './native'
 
 const TOKEN_KEY = 'ultron-one-api-token'
@@ -89,6 +89,10 @@ export const api = {
   ingestKnowledgeDocument: (filename: string, text: string | null, contentBase64: string | null = null) => request<{ document: KnowledgeDocument }>('/knowledge/documents', json('POST', { filename, text, content_base64: contentBase64 })),
   deleteKnowledgeDocument: (id: string) => request<{ deleted: boolean; chunks: number }>(`/knowledge/documents/${id}`, json('DELETE')),
   createMemory: (content: string, tags: string[]) => request<{ memory: MemoryItem }>('/memories', json('POST', { content, tags })),
+  updateMemory: (id: string, expectedContent: string, content: string, tags: string[]) => request<{ memory: MemoryItem; note: string }>(`/memories/${id}`, json('PATCH', { expected_content: expectedContent, content, tags })),
+  suppressMemory: (id: string, content: string) => request<{ memory: MemoryItem; note: string }>(`/memories/${id}/do-not-remember`, json('POST', { expected_content: content })),
+  memorySuppressions: () => request<{ suppressions: MemorySuppression[]; policy: string; note: string }>('/memory/suppressions'),
+  allowMemorySuppression: (contentHash: string, content: string) => request<{ allowed: MemorySuppression; note: string }>(`/memory/suppressions/${contentHash}/allow`, json('POST', { expected_content: content })),
   reviewMemory: (id: string, content: string, trust: 'trusted' | 'untrusted', confirmation: string) => request<{ memory: MemoryItem }>(`/memories/${id}/review`, json('POST', { expected_content: content, trust, confirmation })),
   feedbackMemory: (id: string, content: string, signal: 'helpful' | 'not_helpful') => request<{ memory: MemoryItem; proposal: MemoryCurationProposal | null; changed: boolean }>(`/memories/${id}/feedback`, json('POST', { expected_content: content, signal })),
   memoryCuration: () => request<{ proposals: MemoryCurationProposal[]; pending: number; policy: string }>('/memory/curation'),

@@ -26,6 +26,22 @@ AUTO = "auto"
 UNTRUSTED = "untrusted"
 TRUST_VALUES = frozenset({TRUSTED, AUTO, UNTRUSTED})
 RECALLABLE_TRUST = frozenset({TRUSTED})
+SUPPRESSED_REASON = "user_do_not_remember"
+APPROVED_EDGE_RELATIONS = ("related", "duplicate_of", "conflicts_with")
+
+
+class MemorySuppressedError(ValueError):
+    """Raised when an exact normalized text has an active user suppression."""
+
+
+def normalize_memory_content(content: str) -> str:
+    return re.sub(r"\s+", " ", (content or "").strip().lower())
+
+
+def memory_content_hash(content: str) -> str:
+    normalized = normalize_memory_content(content)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
 
 # These are deliberately narrow heuristics, not a prompt-injection detector.
 # Automatically derived text is pending review even when no pattern matches.
@@ -135,6 +151,7 @@ class MemoryStore:
             "source": row["source"],
             "trust": trust,
             "trust_reason": str(row["trust_reason"] if "trust_reason" in keys else "") or "",
+            "suppressed": str(row["trust_reason"] if "trust_reason" in keys else "") == SUPPRESSED_REASON,
             "reviewed_at": row["reviewed_at"] if "reviewed_at" in keys else None,
             "reinforcement": float(row["reinforcement"] if "reinforcement" in keys else 0.0),
             "feedback_count": int(row["feedback_count"] if "feedback_count" in keys else 0),
@@ -185,6 +202,14 @@ class MemoryStore:
         tokens = set(tokenize(content))
 
         with self.db.transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM memory_suppressions WHERE content_hash = ?",
+                (memory_content_hash(content),),
+            ).fetchone():
+                raise MemorySuppressedError(
+                    "This exact text is covered by your do-not-remember choice. "
+                    "Allow it again on the Memory page before saving it."
+                )
             conn.execute(
                 "INSERT INTO memories(id, content, tags, source, trust, trust_reason, reviewed_at, created_at, updated_at, last_used_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -215,6 +240,223 @@ class MemoryStore:
         row = self.db.query_one("SELECT * FROM memories WHERE id = ?", (memory_id,))
         assert row is not None
         return self._row(row)
+
+    @staticmethod
+    def _drop_approved_edges(conn: sqlite3.Connection, memory_id: str) -> None:
+        placeholders = ",".join("?" for _ in APPROVED_EDGE_RELATIONS)
+        conn.execute(
+            f"DELETE FROM memory_edges WHERE relation IN ({placeholders}) "
+            "AND (source_id = ? OR target_id = ?)",
+            (*APPROVED_EDGE_RELATIONS, memory_id, memory_id),
+        )
+
+    def edit(
+        self,
+        memory_id: str,
+        expected_content: str,
+        content: str,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Edit exact displayed text without carrying forward trust or feedback."""
+        content = (content or "").strip()
+        if not content:
+            raise ValueError("Memory content cannot be empty.")
+        if len(content) > 20_000:
+            raise ValueError("Memory content is limited to 20,000 characters.")
+        clean_tags = sorted({str(tag).strip().lower()[:40] for tag in (tags or []) if str(tag).strip()})[:8]
+        content_hash = memory_content_hash(content)
+        now = utc_now()
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if row is None:
+                return None
+            if row["content"] != expected_content:
+                raise ValueError("Memory content changed after it was displayed. Reload and edit again.")
+            if str(row["source"]).startswith("doc:"):
+                raise ValueError("Document chunks cannot be edited as ordinary memories. Reindex the document instead.")
+            if row["trust_reason"] == SUPPRESSED_REASON:
+                raise ValueError("Allow this do-not-remember suppression before editing the row.")
+            if conn.execute(
+                "SELECT 1 FROM memory_suppressions WHERE content_hash = ?", (content_hash,)
+            ).fetchone():
+                raise MemorySuppressedError(
+                    "The edited text is covered by your do-not-remember choice. Allow it again first."
+                )
+            try:
+                existing_tags = json.loads(row["tags"])
+            except (json.JSONDecodeError, TypeError):
+                existing_tags = []
+            if content == row["content"] and isinstance(existing_tags, list) and clean_tags == sorted(existing_tags):
+                return self._row(row)
+
+            risks = memory_risks(content)
+            prior_trust = str(row["trust"]).strip().lower()
+            remain_quarantined = prior_trust not in {TRUSTED, AUTO}
+            new_trust = UNTRUSTED if risks or remain_quarantined else AUTO
+            if risks:
+                trust_reason = "heuristic:" + ",".join(risks)
+            elif remain_quarantined:
+                trust_reason = "quarantined"
+            else:
+                trust_reason = "user_edited_requires_review"
+            # Approved relations and feedback described the old revision. They
+            # must be reviewed again rather than silently transferred to new text.
+            self._drop_approved_edges(conn, memory_id)
+            conn.execute(
+                "UPDATE memories SET content = ?, tags = ?, trust = ?, trust_reason = ?, "
+                "reviewed_at = NULL, reinforcement = 0, feedback_count = 0, "
+                "feedback_signal = '', last_feedback_at = NULL, updated_at = ? WHERE id = ?",
+                (content, json.dumps(clean_tags), new_trust, trust_reason, now, memory_id),
+            )
+            conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
+            conn.execute(
+                "INSERT INTO memories_fts(id, content, tags) VALUES (?, ?, ?)",
+                (memory_id, content, " ".join(clean_tags)),
+            )
+            updated = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        assert updated is not None
+        return self._row(updated)
+
+    def _exact_normalized_rows(
+        self, conn: sqlite3.Connection, content: str
+    ) -> list[sqlite3.Row]:
+        normalized = normalize_memory_content(content)
+        if not normalized:
+            raise ValueError("Name the exact memory text to stop remembering.")
+        matches: list[sqlite3.Row] = []
+        last_rowid = 0
+        while True:
+            rows = list(conn.execute(
+                "SELECT rowid AS local_rowid, * FROM memories "
+                "WHERE source NOT LIKE 'doc:%' AND rowid > ? ORDER BY rowid LIMIT 250",
+                (last_rowid,),
+            ).fetchall())
+            if not rows:
+                break
+            matches.extend(
+                row for row in rows if normalize_memory_content(row["content"]) == normalized
+            )
+            last_rowid = int(rows[-1]["local_rowid"])
+            if len(rows) < 250:
+                break
+        return matches
+
+    def _suppress_normalized(
+        self, conn: sqlite3.Connection, content: str
+    ) -> tuple[list[sqlite3.Row], bool]:
+        content_hash = memory_content_hash(content)
+        existing = conn.execute(
+            "SELECT 1 FROM memory_suppressions WHERE content_hash = ?", (content_hash,)
+        ).fetchone()
+        matches = self._exact_normalized_rows(conn, content)
+        if matches:
+            now = utc_now()
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_suppressions(content_hash, content, source, created_at) "
+                "VALUES (?, ?, 'user', ?)",
+                (content_hash, matches[0]["content"], now),
+            )
+            for row in matches:
+                if row["trust_reason"] != SUPPRESSED_REASON:
+                    conn.execute(
+                        "UPDATE memories SET trust = 'untrusted', trust_reason = ?, reviewed_at = ?, "
+                        "reinforcement = 0, feedback_count = 0, feedback_signal = '', "
+                        "last_feedback_at = NULL, updated_at = ? WHERE id = ?",
+                        (SUPPRESSED_REASON, now, now, row["id"]),
+                    )
+                self._drop_approved_edges(conn, row["id"])
+        return matches, bool(existing)
+
+    def _clear_suppression_markers(self, conn: sqlite3.Connection, content: str) -> None:
+        now = utc_now()
+        for row in self._exact_normalized_rows(conn, content):
+            if row["trust_reason"] == SUPPRESSED_REASON:
+                # Allow future saves without trusting or restoring existing rows.
+                conn.execute(
+                    "UPDATE memories SET trust = 'untrusted', "
+                    "trust_reason = 'suppression_allowed_requires_review', updated_at = ? WHERE id = ?",
+                    (now, row["id"]),
+                )
+
+    def suppress(self, memory_id: str, expected_content: str) -> dict[str, Any] | None:
+        """Quarantine every exact normalized copy and block future exact saves."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if row is None:
+                return None
+            if row["content"] != expected_content:
+                raise ValueError("Memory content changed after it was displayed. Reload and try again.")
+            if str(row["source"]).startswith("doc:"):
+                raise ValueError("Use document removal/review controls for indexed document chunks.")
+            self._suppress_normalized(conn, row["content"])
+            updated = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        assert updated is not None
+        return self._row(updated)
+
+    def suppress_text(self, content: str) -> dict[str, Any]:
+        """Apply an explicit demo command only to exact normalized non-document rows."""
+        with self.db.transaction() as conn:
+            matches, existing = self._suppress_normalized(conn, content)
+            ids = [row["id"] for row in matches[:100]]
+            items = []
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                items = [
+                    self._row(row) for row in conn.execute(
+                        f"SELECT * FROM memories WHERE id IN ({placeholders})", tuple(ids)
+                    ).fetchall()
+                ]
+        return {
+            "items": items,
+            "matched_count": len(matches),
+            "already_suppressed": existing,
+        }
+
+    def restore_suppressions(
+        self, entries: list[tuple[str, str]], source: str = "import"
+    ) -> list[str]:
+        """Atomically restore restrictions and quarantine existing exact copies."""
+        created: list[str] = []
+        with self.db.transaction() as conn:
+            for content_hash, content in entries:
+                if memory_content_hash(content) != content_hash:
+                    raise ValueError("Memory suppression content hash does not match its text.")
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO memory_suppressions(content_hash, content, source, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (content_hash, content.strip(), source.strip()[:80] or "import", utc_now()),
+                )
+                if cursor.rowcount:
+                    created.append(content_hash)
+                # The restriction now exists, so this also covers imports into
+                # a non-empty database without leaving trusted exact copies.
+                self._suppress_normalized(conn, content)
+        return created
+
+    def list_suppressions(self, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(limit, 500))
+        rows = self.db.query(
+            "SELECT content_hash, content, source, created_at FROM memory_suppressions "
+            "ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
+
+    def allow_suppression(self, content_hash: str, expected_content: str) -> dict[str, Any] | None:
+        """Allow future saves without trusting any existing quarantined row."""
+        if not re.fullmatch(r"[0-9a-f]{64}", content_hash or ""):
+            raise ValueError("Memory suppression ID is invalid.")
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM memory_suppressions WHERE content_hash = ?", (content_hash,)
+            ).fetchone()
+            if row is None:
+                return None
+            if memory_content_hash(expected_content) != content_hash:
+                raise ValueError("Suppression text changed. Reload and try again.")
+            conn.execute("DELETE FROM memory_suppressions WHERE content_hash = ?", (content_hash,))
+            self._clear_suppression_markers(conn, expected_content)
+            return dict(row)
 
     def list(self, limit: int = 100) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 500))
@@ -425,6 +667,14 @@ class MemoryStore:
                 "UPDATE memories SET trust = ?, trust_reason = 'user_reviewed', reviewed_at = ?, updated_at = ? WHERE id = ?",
                 (trust, now, now, memory_id),
             )
+            if trust == TRUSTED:
+                # Explicit exact-text trust is also the deliberate reversal of
+                # a prior do-not-remember choice for this content.
+                conn.execute(
+                    "DELETE FROM memory_suppressions WHERE content_hash = ?",
+                    (memory_content_hash(row["content"]),),
+                )
+                self._clear_suppression_markers(conn, row["content"])
             updated = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         assert updated is not None
         return self._row(updated)
@@ -479,6 +729,7 @@ class MemoryStore:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM memories_fts")
             conn.execute("DELETE FROM memories")
+            conn.execute("DELETE FROM memory_suppressions")
 
     def graph(self, limit: int = 60) -> dict[str, Any]:
         limit = max(1, min(limit, 100))
@@ -526,8 +777,10 @@ class MemoryStore:
         trusted = int(trust_counts.get(TRUSTED, 0))
         pending = int(trust_counts.get(AUTO, 0))
         quarantined = int(trust_counts.get(UNTRUSTED, 0))
+        suppressed = self.db.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"]
         return {
             "memories": memory_count,
+            "suppressions": int(suppressed),
             "connections": edge_count,
             "latest": latest["created_at"] if latest else None,
             "trusted": trusted,
