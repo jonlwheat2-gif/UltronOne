@@ -47,9 +47,11 @@ jobs:
         run: |
           npm audit --audit-level=high
           npm audit --audit-level=high --prefix frontend
-      - name: Backend lint and tests
-        run: |
-          npm run lint
-          npm test
+      - name: Backend lint
+        run: npm run lint
+      - name: Backend tests
+        run: node scripts/python.mjs -m pytest
+      - name: Frontend tests
+        run: npm --prefix frontend test
       - name: Frontend typecheck and production build
         run: npm run build
