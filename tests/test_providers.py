@@ -190,7 +190,11 @@ def test_model_discovery_reads_openai_compatible_catalog(client: TestClient, mon
         "api_key": "discovery-secret",
     })
     assert response.status_code == 200, response.text
-    assert response.json() == {"models": ["alpha", "zeta"]}
+    body = response.json()
+    assert body["models"] == ["alpha", "zeta"]
+    assert [item["id"] for item in body["model_details"]] == ["alpha", "zeta"]
+    assert all(item["capability_source"] == "unknown" for item in body["model_details"])
+    assert body["truncated"] is False
     assert "discovery-secret" not in response.text
 
 

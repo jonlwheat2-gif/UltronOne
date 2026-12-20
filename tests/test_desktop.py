@@ -16,11 +16,12 @@ from backend.desktop.weather import forecast
 
 
 def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert len(FEATURES) == 87
-    assert len({item["id"] for item in FEATURES}) == 87
+    assert len(FEATURES) == 88
+    assert len({item["id"] for item in FEATURES}) == 88
     assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 20
+    assert sum(item["status"] == "partial" for item in FEATURES) == 21
     assert sum(item["status"] == "planned" for item in FEATURES) == 56
+    assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
     browser = client.get("/api/desktop/status").json()
     assert browser["native_shell"] is False
     floating = next(item for item in browser["features"] if item["id"] == "floating-orb")

@@ -12,7 +12,7 @@ from .gemini import GeminiAdapter
 from .openai_compatible import OpenAICompatibleAdapter
 
 
-def config_from_row(row: sqlite3.Row, vault: CredentialVault) -> ProviderConfig:
+def config_from_row(row: sqlite3.Row, vault: CredentialVault, *, local_only: bool = False) -> ProviderConfig:
     encrypted = row["encrypted_key"]
     return ProviderConfig(
         id=row["id"],
@@ -22,6 +22,7 @@ def config_from_row(row: sqlite3.Row, vault: CredentialVault) -> ProviderConfig:
         model=row["model"],
         api_key=vault.decrypt(encrypted) if encrypted else "",
         allow_private_network=bool(row["allow_private_network"]),
+        local_only=local_only,
     )
 
 
@@ -38,7 +39,7 @@ def adapter_for(
     raise ProviderError(f"Unsupported provider type: {config.kind}")
 
 
-def public_provider(row: sqlite3.Row, active_id: str) -> dict[str, Any]:
+def public_provider(row: sqlite3.Row, active_id: str, *, local_only: bool = False) -> dict[str, Any]:
     return {
         "id": row["id"],
         "name": row["name"],
@@ -49,6 +50,7 @@ def public_provider(row: sqlite3.Row, active_id: str) -> dict[str, Any]:
         "key_hint": row["key_hint"],
         "has_key": bool(row["encrypted_key"]),
         "allow_private_network": bool(row["allow_private_network"]),
+        "local_only": local_only,
         "enabled": bool(row["enabled"]),
         "active": row["id"] == active_id,
         "created_at": row["created_at"],
@@ -66,6 +68,7 @@ def demo_provider(active: bool) -> dict[str, Any]:
         "key_hint": "",
         "has_key": False,
         "allow_private_network": False,
+        "local_only": True,
         "enabled": True,
         "active": active,
         "created_at": "",

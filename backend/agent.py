@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 from datetime import datetime
 from typing import Any, Awaitable, Callable
@@ -14,6 +15,7 @@ from .evolution import ProposalStore, normalize_skill_name
 from .memory import MemoryStore, MemorySuppressedError, tokenize
 from .memory_curation import MemoryCurator
 from .providers import (
+    ModelResponse,
     ProviderAdapter,
     ProviderConfig,
     ProviderError,
@@ -21,7 +23,9 @@ from .providers import (
     config_from_row,
     demo_provider,
 )
+from .providers import policy as provider_policy
 from .providers.base import ToolCall
+from .providers.telemetry import ProviderTelemetry
 from .security import CredentialVault
 from .tools import ToolContext, ToolError, ToolRegistry, serialize_tool_result
 
@@ -53,6 +57,7 @@ class AgentRuntime:
         self.tools = tools
         self.vault = vault
         self.curator = curator
+        self.telemetry = ProviderTelemetry(db)
         self.active_tasks: dict[str, asyncio.Task[Any]] = {}
 
     def start(
@@ -265,14 +270,107 @@ class AgentRuntime:
         row = self.db.query_one("SELECT * FROM providers WHERE id = ? AND enabled = 1", (selected,))
         if not row:
             raise ProviderError("The selected provider is unavailable. Choose another provider in Settings.")
-        config = config_from_row(row, self.vault)
+        local_only = provider_policy.local_only(settings, row["id"])
+        config = config_from_row(row, self.vault, local_only=local_only)
         return config, adapter_for(config), {
             "id": config.id,
             "name": config.name,
             "kind": config.kind,
             "model": config.model,
+            "local_only": local_only,
             "demo": False,
         }
+
+    @staticmethod
+    def _provider_error_kind(message: str) -> str:
+        lowered = message.lower()
+        if "timed out" in lowered or "timeout" in lowered:
+            return "timeout"
+        if "local-only" in lowered or "policy" in lowered or "private/lan" in lowered:
+            return "policy"
+        if "http" in lowered:
+            return "http"
+        if "reach" in lowered or "network" in lowered:
+            return "network"
+        return "provider"
+
+    def _record_provider_call(
+        self,
+        *,
+        config: ProviderConfig,
+        run_id: str,
+        session_id: str,
+        fallback: bool,
+        status: str,
+        latency_ms: int,
+        usage: dict[str, Any] | None = None,
+        error_kind: str = "",
+    ) -> None:
+        try:
+            self.telemetry.record(
+                provider_id=config.id,
+                provider_name=config.name,
+                model=config.model,
+                local_only=config.local_only,
+                fallback=fallback,
+                status=status,
+                latency_ms=latency_ms,
+                usage=usage,
+                error_kind=error_kind,
+                run_id=run_id,
+                session_id=session_id,
+            )
+        except Exception:
+            # Telemetry must never change the provider result or leak call content.
+            logger.warning("Provider telemetry could not be recorded for run %s", run_id)
+
+    async def _complete_with_telemetry(
+        self,
+        adapter: ProviderAdapter,
+        config: ProviderConfig,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        run_id: str,
+        session_id: str,
+        fallback: bool = False,
+    ) -> ModelResponse:
+        started = time.perf_counter()
+        try:
+            response = await adapter.complete(messages, tools)
+        except ProviderError as exc:
+            message = str(exc).replace(config.api_key, "••••") if config.api_key else str(exc)
+            self._record_provider_call(
+                config=config,
+                run_id=run_id,
+                session_id=session_id,
+                fallback=fallback,
+                status="error",
+                latency_ms=round((time.perf_counter() - started) * 1000),
+                error_kind=self._provider_error_kind(message),
+            )
+            raise
+        except Exception:
+            self._record_provider_call(
+                config=config,
+                run_id=run_id,
+                session_id=session_id,
+                fallback=fallback,
+                status="error",
+                latency_ms=round((time.perf_counter() - started) * 1000),
+                error_kind="unexpected",
+            )
+            raise
+        self._record_provider_call(
+            config=config,
+            run_id=run_id,
+            session_id=session_id,
+            fallback=fallback,
+            status="success",
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            usage=response.usage,
+        )
+        return response
 
     def _system_prompt(self, user_text: str, extra: str = "") -> str:
         settings = self.db.get_settings()
@@ -374,11 +472,19 @@ Tool and safety rules:
                     "step": step + 1,
                     "provider": config.name,
                     "model": config.model,
+                    "local_only": config.local_only,
                     "skill": skill_name,
                 }
             )
             try:
-                response = await adapter.complete(working, tools)
+                response = await self._complete_with_telemetry(
+                    adapter,
+                    config,
+                    working,
+                    tools,
+                    run_id=run_id,
+                    session_id=session_id,
+                )
             except ProviderError as primary_error:
                 if config.api_key:
                     primary_error = ProviderError(str(primary_error).replace(config.api_key, "••••"))
@@ -386,17 +492,36 @@ Tool and safety rules:
                 # side effects after the agent has started acting on the user's behalf.
                 if not (allow_failover and depth == 0 and step == 0):
                     raise
-                selected_id = str(self.db.get_settings().get("active_provider") or config.id)
-                candidates = self.db.query(
-                    "SELECT * FROM providers WHERE enabled = 1 AND id != ? ORDER BY created_at ASC",
-                    (selected_id,),
+                settings = self.db.get_settings()
+                selected_id = str(settings.get("active_provider") or config.id)
+                candidates = provider_policy.ordered_rows(
+                    self.db.query("SELECT * FROM providers WHERE enabled = 1"),
+                    settings,
+                    exclude_id=selected_id,
                 )
                 last_error = primary_error
+                blocked_local_only = 0
                 for row in candidates:
-                    candidate_config = config_from_row(row, self.vault)
+                    candidate_local_only = provider_policy.local_only(settings, row["id"])
+                    if config.local_only and not candidate_local_only:
+                        blocked_local_only += 1
+                        continue
+                    candidate_config = config_from_row(
+                        row,
+                        self.vault,
+                        local_only=candidate_local_only,
+                    )
                     candidate_adapter = adapter_for(candidate_config)
                     try:
-                        response = await candidate_adapter.complete(working, tools)
+                        response = await self._complete_with_telemetry(
+                            candidate_adapter,
+                            candidate_config,
+                            working,
+                            tools,
+                            run_id=run_id,
+                            session_id=session_id,
+                            fallback=True,
+                        )
                     except ProviderError as fallback_error:
                         last_error = ProviderError(
                             str(fallback_error).replace(candidate_config.api_key, "••••")
@@ -408,23 +533,34 @@ Tool and safety rules:
                         "UPDATE runs SET provider = ?, model = ? WHERE id = ?",
                         (config.name, config.model, run_id),
                     )
+                    policy_note = (
+                        f" Local-only policy skipped {blocked_local_only} public fallback candidate(s)."
+                        if blocked_local_only else ""
+                    )
                     await emit({
                         "type": "provider_fallback",
                         "run_id": run_id,
                         "session_id": session_id,
-                        "provider": {"id": config.id, "name": config.name, "model": config.model},
-                        "message": f"Primary provider failed before tools ran; continuing with {config.name}.",
+                        "provider": {
+                            "id": config.id,
+                            "name": config.name,
+                            "model": config.model,
+                            "local_only": config.local_only,
+                        },
+                        "message": f"Primary provider failed before tools ran; continuing with {config.name}.{policy_note}",
                     })
                     await self._activity(
                         emit, run_id, session_id, "provider_fallback",
                         f"Provider fallback · {config.name}",
-                        "The primary provider failed before any tools were executed.",
+                        "The primary provider failed before any tools were executed." + policy_note,
                     )
                     break
                 else:
                     message = str(last_error)
                     if config.api_key:
                         message = message.replace(config.api_key, "••••")
+                    if blocked_local_only:
+                        message += f" Local-only policy blocked {blocked_local_only} public fallback candidate(s)."
                     raise ProviderError(message) from primary_error
             self._accumulate_usage(usage_total, response.usage)
             calls = [message_from_call(call) for call in response.tool_calls]

@@ -10,6 +10,7 @@ from backend.data_lifecycle import DataLifecycle
 from backend.database import Database
 from backend.memory import MemoryStore
 from backend.memory_curation import MemoryCurator
+from backend.providers.telemetry import EVENT_TYPE, ProviderTelemetry
 from backend.security import CredentialVault
 
 
@@ -124,7 +125,22 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
         "VALUES ('provider', 'Provider', 'openai_compatible', 'https://example.com/v1', 'model', ?, ?)",
         (now, now),
     )
-    db.set_settings({"active_provider": "provider"})
+    db.set_settings({
+        "active_provider": "provider",
+        "provider_failover": True,
+        "provider_policies": {"provider": {"local_only": True}},
+        "provider_route_order": ["provider"],
+    })
+    ProviderTelemetry(db).record(
+        provider_id="provider",
+        provider_name="Provider",
+        model="model",
+        local_only=True,
+        fallback=False,
+        status="success",
+        latency_ms=1,
+    )
+    db.add_event("unrelated", "Keep until full reset")
     document = db.query_one("SELECT id FROM memories WHERE source LIKE 'doc:%'")
     db.execute(
         "INSERT INTO memory_edges(source_id, target_id, relation, created_at) VALUES (?, ?, 'related', ?)",
@@ -142,8 +158,14 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
         lifecycle.clear("all", "DELETE")
     assert db.query_one("SELECT id FROM sessions WHERE id = 'session-to-clear'") is not None
 
-    lifecycle.clear("providers", "DELETE")
+    provider_removed = lifecycle.clear("providers", "DELETE")
+    assert provider_removed["removed"]["provider_telemetry"] == 1
     assert db.get_settings()["active_provider"] == "demo"
+    assert db.get_settings()["provider_failover"] is False
+    assert db.get_settings()["provider_policies"] == {}
+    assert db.get_settings()["provider_route_order"] == []
+    assert db.query("SELECT id FROM events WHERE type = ?", (EVENT_TYPE,)) == []
+    assert db.query_one("SELECT id FROM events WHERE type = 'unrelated'") is not None
     result = lifecycle.clear("all", "RESET")
     assert result["scope"] == "all"
     for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "memory_suppressions", "providers", "proposals", "reminders", "events", "desktop_features"):

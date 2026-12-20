@@ -55,6 +55,9 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "voice_reply_rate": 1.0,
     "voice_reply_pitch": 1.0,
     "provider_failover": False,
+    # Local routing choices are settings data, not portable automation policy.
+    "provider_policies": {},
+    "provider_route_order": [],
     # Zero keeps data indefinitely. Nonzero retention is always opt-in.
     "session_retention_days": 0,
     "memory_retention_days": 0,

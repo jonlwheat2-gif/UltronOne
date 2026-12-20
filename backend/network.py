@@ -74,6 +74,15 @@ def _address_class(value: str) -> str:
     return "public"
 
 
+def validate_local_only_target(target: OutboundTarget) -> None:
+    """Require every pinned address to be loopback or private/LAN, never public."""
+    for address in target.addresses:
+        if _address_class(address) not in {"loopback", "private"}:
+            raise NetworkPolicyError(
+                "Local-only provider policy blocks public, metadata, reserved, and tunneled addresses."
+            )
+
+
 def _validate_classification(classification: str, scheme: str, allow_private: bool) -> None:
     if classification == "blocked":
         raise NetworkPolicyError(

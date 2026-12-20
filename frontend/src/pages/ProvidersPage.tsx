@@ -16,7 +16,9 @@ import {
   Zap,
 } from 'lucide-react'
 import { api } from '../api'
-import type { Provider } from '../types'
+import ProviderInsights from '../components/ProviderInsights'
+import type { ModelCapability, Provider } from '../types'
+import { capabilityText } from '../providerUtils'
 
 interface ProvidersPageProps {
   providers: Provider[]
@@ -33,6 +35,7 @@ interface ProviderForm {
   model: string
   api_key: string
   allow_private_network: boolean
+  local_only: boolean
   make_active: boolean
 }
 
@@ -54,6 +57,7 @@ const blankForm: ProviderForm = {
   model: '',
   api_key: '',
   allow_private_network: false,
+  local_only: false,
   make_active: true,
 }
 
@@ -66,6 +70,13 @@ const kindLabels: Record<string, string> = {
   demo: 'Local demo',
 }
 
+const capabilityLabels = {
+  tools: 'Tool calling',
+  vision: 'Vision input',
+  streaming: 'Streaming',
+  structured_output: 'Structured output',
+} as const
+
 export default function ProvidersPage({ providers, activeId, onChanged, notify }: ProvidersPageProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<ProviderForm>(blankForm)
@@ -74,10 +85,13 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
   const [testing, setTesting] = useState(false)
   const [discovering, setDiscovering] = useState(false)
   const [modelChoices, setModelChoices] = useState<string[]>([])
+  const [modelDetails, setModelDetails] = useState<ModelCapability[]>([])
+  const [discoveryTruncated, setDiscoveryTruncated] = useState(false)
   const [testResult, setTestResult] = useState<any>(null)
 
   const activeProvider = providers.find((provider) => provider.id === activeId)
   const realProviders = providers.filter((provider) => provider.id !== 'demo')
+  const selectedModelDetail = modelDetails.find((model) => model.id === form.model)
 
   const payload = () => ({
     name: form.name.trim(),
@@ -86,6 +100,8 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
     model: form.model.trim(),
     api_key: form.api_key || null,
     allow_private_network: form.allow_private_network,
+    local_only: form.local_only,
+    provider_id: editingId,
     make_active: form.make_active,
   })
 
@@ -94,17 +110,41 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
     setForm(blankForm)
     setTestResult(null)
     setShowKey(false)
+    setModelChoices([])
+    setModelDetails([])
+    setDiscoveryTruncated(false)
   }
 
   const edit = (provider: Provider) => {
     setEditingId(provider.id)
-    setForm({ name: provider.name, kind: provider.kind as FormKind, base_url: provider.base_url, model: provider.model, api_key: '', allow_private_network: provider.allow_private_network, make_active: provider.active })
+    setForm({ name: provider.name, kind: provider.kind as FormKind, base_url: provider.base_url, model: provider.model, api_key: '', allow_private_network: provider.allow_private_network, local_only: provider.local_only, make_active: provider.active })
     setTestResult(null)
+    setModelChoices([])
+    setModelDetails([])
+    setDiscoveryTruncated(false)
   }
 
   const applyPreset = (preset: typeof presets[number]) => {
-    setForm((current) => ({ ...current, name: current.name || preset.label, kind: preset.kind, base_url: preset.base_url, model: preset.model, allow_private_network: false }))
+    const localPreset = preset.id === 'ollama' || preset.id === 'lmstudio'
+    setForm((current) => ({ ...current, name: current.name || preset.label, kind: preset.kind, base_url: preset.base_url, model: preset.model, allow_private_network: false, local_only: localPreset }))
     setTestResult(null)
+    setModelChoices([])
+    setModelDetails([])
+    setDiscoveryTruncated(false)
+  }
+
+  const confirmPublicEgress = () => {
+    const existing = providers.find((provider) => provider.id === editingId)
+    return !existing?.local_only || form.local_only || window.confirm(`Disable local-only protection for ${existing?.name || 'this provider'} and allow public provider addresses? Prompts and tool context may leave this machine.`)
+  }
+
+  const diagnosticPolicyAllowed = () => {
+    const existing = providers.find((provider) => provider.id === editingId)
+    if (existing?.local_only && !form.local_only) {
+      notify('The saved local-only policy remains enforced for tests and discovery. Save the provider change first to allow public egress.', 'error')
+      return false
+    }
+    return true
   }
 
   const save = async () => {
@@ -112,6 +152,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
       notify('Name, base URL, and model are required.', 'error')
       return null
     }
+    if (!confirmPublicEgress()) return null
     setBusy(true)
     setTestResult(null)
     try {
@@ -130,13 +171,18 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
   }
 
   const discoverModels = async () => {
+    if (!diagnosticPolicyAllowed()) return
     setDiscovering(true)
     setModelChoices([])
+    setModelDetails([])
+    setDiscoveryTruncated(false)
     try {
       const result = await api.discoverModels({ ...payload(), model: form.model.trim() || 'model-discovery' })
       setModelChoices(result.models)
+      setModelDetails(result.model_details)
+      setDiscoveryTruncated(result.truncated)
       if (!form.model && result.models.length === 1) setForm((current) => ({ ...current, model: result.models[0] }))
-      notify(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}.`)
+      notify(`Found ${result.models.length} model${result.models.length === 1 ? '' : 's'}${result.truncated ? '; catalog limit reached' : ''}.`)
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not discover models.', 'error')
     } finally {
@@ -145,6 +191,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
   }
 
   const test = async () => {
+    if (!diagnosticPolicyAllowed()) return
     setTesting(true)
     setTestResult(null)
     try {
@@ -203,7 +250,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
 
       <section className={`active-provider-banner ${activeProvider?.demo ? 'active-provider-banner--demo' : ''}`}>
         <div className="active-provider-banner__icon">{activeProvider?.demo ? <Zap size={22} /> : <Cloud size={22} />}</div>
-        <div><div className="eyebrow">ACTIVE RUNTIME</div><strong>{activeProvider?.name || 'Local demo runtime'}</strong><span>{activeProvider?.demo ? 'Deterministic local intents · no inference · no network model calls' : `${activeProvider?.model} · ${kindLabels[activeProvider?.kind || '']}`}</span></div>
+        <div><div className="eyebrow">ACTIVE RUNTIME</div><strong>{activeProvider?.name || 'Local demo runtime'}</strong><span>{activeProvider?.demo ? 'Deterministic local intents · no inference · no network model calls' : `${activeProvider?.model} · ${kindLabels[activeProvider?.kind || '']} · ${activeProvider?.local_only ? 'Local-only' : 'Public egress permitted'}`}</span></div>
         {activeProvider?.demo ? <button className="secondary-button" onClick={() => document.getElementById('provider-form')?.scrollIntoView({ behavior: 'smooth' })}>Connect a model <Play size={14} /></button> : <span className="live-badge"><i /> READY FOR RUNS</span>}
       </section>
 
@@ -217,7 +264,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
           {realProviders.map((provider) => (
             <article key={provider.id} className={`provider-card ${provider.id === activeId ? 'is-active' : ''}`}>
               <div className="provider-card__logo">{provider.kind === 'ollama' ? <Cpu size={19} /> : <Cloud size={19} />}</div>
-              <div className="provider-card__info"><strong>{provider.name}</strong><span>{provider.model}</span><small>{kindLabels[provider.kind]} · {provider.has_key ? provider.key_hint : 'No key required'}</small></div>
+              <div className="provider-card__info"><strong>{provider.name}</strong><span>{provider.model}</span><small>{kindLabels[provider.kind]} · {provider.has_key ? provider.key_hint : 'No key required'} · {provider.local_only ? 'Local-only' : 'Public egress permitted'}</small></div>
               <div className="provider-card__actions">
                 {provider.id === activeId ? <span className="active-check"><Check size={14} /></span> : <button className="icon-button icon-button--small" onClick={() => void activate(provider.id)} title="Activate provider"><Play size={14} /></button>}
                 <button className="icon-button icon-button--small" onClick={() => edit(provider)} title="Edit provider"><Pencil size={14} /></button>
@@ -239,15 +286,36 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
             </div>
             <label className="field"><span>Base URL <em>No credentials or query strings</em></span><input value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" /></label>
             <label className="field"><span>Model ID <em>Type any ID or discover it from your endpoint</em></span><div className="provider-model-picker"><input list="provider-model-choices" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} placeholder="provider/model-name" spellCheck={false} autoComplete="off" /><datalist id="provider-model-choices">{modelChoices.map((model) => <option key={model} value={model} />)}</datalist><button type="button" className="secondary-button" onClick={() => void discoverModels()} disabled={discovering || testing || !form.base_url || !['openai', 'openai_compatible', 'ollama'].includes(form.kind)} title="Fetch models from the configured /models endpoint">{discovering ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}Discover</button></div></label>
+            {discoveryTruncated && <p className="form-error">The endpoint catalog exceeded 200 entries; only the first 200 normalized models are shown.</p>}
+            {form.model && <div className="model-capability-panel">
+              <div className="model-capability-panel__heading"><strong>{selectedModelDetail?.id || form.model}</strong><span>{selectedModelDetail?.context_length ? `${selectedModelDetail.context_length.toLocaleString()} context tokens` : 'Context length unknown'}</span></div>
+              <div className="model-capability-grid">
+                {Object.entries(capabilityLabels).map(([key, label]) => {
+                  const value = selectedModelDetail?.capabilities[key as keyof ModelCapability['capabilities']] ?? null
+                  return <span key={key} className={value === null ? 'is-unknown' : value ? 'is-yes' : 'is-no'}>{label}<small>{capabilityText(value)}</small></span>
+                })}
+              </div>
+              <p>{selectedModelDetail?.capability_source === 'endpoint' ? 'Metadata supplied by the endpoint; it is not an interoperability guarantee.' : 'Capabilities are unknown for this manual ID or incomplete catalog entry. Unknown does not mean unsupported.'}</p>
+            </div>}
             <label className="field"><span>API key <em>{editingId ? 'Leave blank to keep the saved key' : 'Optional for local servers'}</em></span><div className="password-field"><input type={showKey ? 'text' : 'password'} value={form.api_key} onChange={(event) => setForm({ ...form, api_key: event.target.value })} placeholder={editingId && !form.api_key ? '••••••••  Saved key retained' : 'Paste a key only if this provider requires one'} autoComplete="new-password" spellCheck={false} /><button type="button" className="icon-button icon-button--small" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? 'Hide API key' : 'Show API key'}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
             <label className="checkbox-field"><input type="checkbox" checked={form.allow_private_network} onChange={(event) => setForm({ ...form, allow_private_network: event.target.checked })} /><span>Allow this provider to use private/LAN addresses <em>Opt in only for a model server you own. Loopback needs no extra permission; public endpoints require HTTPS.</em></span></label>
+            <label className="checkbox-field"><input type="checkbox" checked={form.local_only} onChange={(event) => setForm({ ...form, local_only: event.target.checked })} /><span>Block public provider addresses (local-only) <em>Enforced after DNS resolution for chats, failover, tests, and discovery. Loopback/private LAN only; LAN still needs the permission above.</em></span></label>
             <label className="checkbox-field"><input type="checkbox" checked={form.make_active} onChange={(event) => setForm({ ...form, make_active: event.target.checked })} /><span>Make this the active provider after saving</span></label>
           </div>
-          {testResult && <div className={`test-result ${testResult.ok ? 'test-result--ok' : 'test-result--error'}`}><div>{testResult.ok ? <Check size={15} /> : <RefreshCw size={15} />}<strong>{testResult.ok ? 'Connection verified' : 'Connection failed'}</strong></div><p>{testResult.ok ? testResult.content || 'Provider responded successfully.' : testResult.error}</p>{testResult.usage && <small>{testResult.usage.total || 0} total tokens reported</small>}</div>}
+          {testResult && <div className={`test-result ${testResult.ok ? 'test-result--ok' : 'test-result--error'}`}>
+            <div>{testResult.ok ? <Check size={15} /> : <RefreshCw size={15} />}<strong>{testResult.ok ? 'Connection verified' : 'Connection failed'}</strong></div>
+            <p>{testResult.ok ? testResult.content || 'Provider responded successfully.' : testResult.error}</p>
+            <div className="test-result__meta">
+              {typeof testResult.latency_ms === 'number' && <span>{testResult.latency_ms} ms</span>}
+              {testResult.usage && <span>{testResult.usage.total || 0} total tokens reported</span>}
+              <span>{testResult.local_only ? 'Local-only enforced' : 'Public egress permitted'}</span>
+            </div>
+          </div>}
           <div className="provider-form-actions"><button className="secondary-button" onClick={() => void test()} disabled={testing || busy || !form.name || !form.base_url || !form.model}>{testing ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />} Test connection</button><button className="primary-button" onClick={() => void save()} disabled={busy || testing || !form.name || !form.base_url || !form.model}>{busy ? <LoaderCircle className="spin" size={15} /> : <KeyRound size={15} />}{editingId ? 'Save changes' : 'Save provider'}</button></div>
           <p className="form-footnote">For Ollama or LM Studio, run this app on the same machine as the model server. Browser code never calls your local model directly.</p>
         </section>
       </div>
+      <ProviderInsights providers={realProviders} onChanged={onChanged} notify={notify} />
     </div>
   )
 }
