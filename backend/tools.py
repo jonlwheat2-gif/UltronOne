@@ -41,6 +41,7 @@ class ToolContext:
     allow_memory_write: bool = False
     runtime: Any = None
     emit: Any = None
+    allowed_tools: set[str] | None = None
 
 
 @dataclass(slots=True)
@@ -51,6 +52,7 @@ class ToolDefinition:
     handler: Callable[[dict[str, Any], ToolContext], Awaitable[Any]]
     dynamic: bool = False
     proposal_id: str | None = None
+    category: str = "local_read"
 
     def public(self) -> dict[str, Any]:
         return {
@@ -58,11 +60,27 @@ class ToolDefinition:
             "description": self.description,
             "parameters": self.parameters,
             "dynamic": self.dynamic,
+            "category": self.category,
         }
 
 
 class ToolError(RuntimeError):
     pass
+
+
+# Descriptive metadata for review UI; plan-first mode gates every model-selected
+# call regardless of this label. These labels are not a semantic safety proof.
+TOOL_CATEGORIES = {
+    "memory_search": "local_read",
+    "memory_save": "local_write",
+    "web_search": "external_search",
+    "calculate": "local_read",
+    "get_datetime": "local_read",
+    "list_capabilities": "local_read",
+    "workspace_list": "local_read",
+    "workspace_read": "local_read",
+    "propose_skill": "skill_proposal",
+}
 
 
 class ToolRegistry:
@@ -90,7 +108,13 @@ class ToolRegistry:
         parameters: dict[str, Any],
         handler: Callable[[dict[str, Any], ToolContext], Awaitable[Any]],
     ) -> None:
-        self._tools[name] = ToolDefinition(name, description, parameters, handler)
+        self._tools[name] = ToolDefinition(
+            name,
+            description,
+            parameters,
+            handler,
+            category=TOOL_CATEGORIES.get(name, "local_read"),
+        )
 
     def _register_builtins(self) -> None:
         self._add(
@@ -204,6 +228,7 @@ class ToolRegistry:
             handler=self._unused_handler,
             dynamic=True,
             proposal_id=proposal["id"],
+            category="approved_skill",
         )
 
     def deactivate(self, name: str) -> None:
@@ -238,15 +263,35 @@ class ToolRegistry:
     def get(self, name: str) -> ToolDefinition | None:
         return self._tools.get(name)
 
-    async def execute(self, name: str, arguments: dict[str, Any], context: ToolContext) -> Any:
+    def validate_call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        allowed: set[str] | None = None,
+    ) -> ToolDefinition:
+        """Validate exposure and arguments without executing any side effects."""
         tool = self.get(name)
         if not tool:
             raise ToolError(f"Unknown or inactive tool: {name}")
+        if allowed is not None and (
+            name not in allowed or tool.dynamic or name == "propose_skill"
+        ):
+            raise PermissionError(f"Tool '{name}' is outside this run's execution allowlist.")
         if not isinstance(arguments, dict):
             raise ToolError("Tool arguments must be a JSON object.")
-        if len(json.dumps(arguments, default=str)) > 30_000:
+        try:
+            serialized = json.dumps(arguments, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ToolError("Tool arguments must contain finite JSON values.") from exc
+        if len(serialized) > 30_000:
             raise ToolError("Tool arguments are too large.")
         self._validate_arguments(tool.parameters, arguments)
+        return tool
+
+    async def execute(self, name: str, arguments: dict[str, Any], context: ToolContext) -> Any:
+        # Exposure filtering is not authorization: re-check the allowlist at the
+        # execution boundary so a model cannot name a hidden tool directly.
+        tool = self.validate_call(name, arguments, context.allowed_tools)
         if tool.dynamic:
             if context.depth >= 1:
                 raise ToolError("Skills cannot recursively invoke other skills.")

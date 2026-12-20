@@ -10,6 +10,12 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .agent_approvals import (
+    MAX_PLAN_CALLS,
+    PlanApprovalStore,
+    PlanConflictError,
+    PlanNotApprovedError,
+)
 from .database import Database, utc_now
 from .evolution import ProposalStore, normalize_skill_name
 from .memory import MemoryStore, MemorySuppressedError, tokenize
@@ -50,6 +56,7 @@ class AgentRuntime:
         tools: ToolRegistry,
         vault: CredentialVault,
         curator: MemoryCurator | None = None,
+        approval_store: PlanApprovalStore | None = None,
     ) -> None:
         self.db = db
         self.memory = memory
@@ -57,6 +64,7 @@ class AgentRuntime:
         self.tools = tools
         self.vault = vault
         self.curator = curator
+        self.approvals = approval_store or PlanApprovalStore()
         self.telemetry = ProviderTelemetry(db)
         self.active_tasks: dict[str, asyncio.Task[Any]] = {}
 
@@ -78,11 +86,57 @@ class AgentRuntime:
         return run_id
 
     async def cancel(self, run_id: str) -> bool:
+        cancelled_plans = self.approvals.cancel_run(run_id)
         task = self.active_tasks.get(run_id)
         if not task or task.done():
-            return False
+            return cancelled_plans > 0
         task.cancel()
         return True
+
+    def review_plan(self, plan_id: str, plan_digest: str, approve: bool) -> dict[str, Any]:
+        plan = self.approvals.get(plan_id)
+        task = self.active_tasks.get(plan["run_id"])
+        if not task or task.done():
+            raise PlanConflictError("The run is no longer active; its plan cannot be approved.")
+        # No await occurs between the liveness check and the one-shot decision.
+        return self.approvals.review(plan_id, plan_digest, approve)
+
+    def run_status(self, run_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM runs WHERE id = ?", (run_id,))
+        if not row:
+            return None
+        task = self.active_tasks.get(run_id)
+        return {
+            "run": {
+                "id": row["id"],
+                "session_id": row["session_id"],
+                "status": row["status"],
+                "provider": row["provider"],
+                "model": row["model"],
+                "error": row["error"],
+                "created_at": row["created_at"],
+                "completed_at": row["completed_at"],
+            },
+            "active": bool(task and not task.done()),
+            "plan": self.approvals.latest_for_run(run_id),
+        }
+
+    def recover_startup_runs(self) -> int:
+        """Fail closed on process-local work left by a previous runtime."""
+        rows = self.db.query(
+            "SELECT id FROM runs WHERE status IN ('running', 'awaiting_approval')"
+        )
+        now = utc_now()
+        message = (
+            "Runtime restarted before this run completed. No pending plan was resumed; "
+            "inspect earlier tool results because actions before the restart cannot be rolled back."
+        )
+        for row in rows:
+            self.db.execute(
+                "UPDATE runs SET status = 'failed', completed_at = ?, error = ? WHERE id = ?",
+                (now, message, row["id"]),
+            )
+        return len(rows)
 
     async def run(
         self,
@@ -207,7 +261,38 @@ class AgentRuntime:
                 }
             )
             return {"run_id": run_id, "status": "completed", **result}
+        except PlanNotApprovedError as exc:
+            message = str(exc)
+            self.db.execute(
+                "UPDATE runs SET status = 'cancelled', completed_at = ?, error = ? WHERE id = ?",
+                (utc_now(), message[:2000], run_id),
+            )
+            stopped = self._store_message(
+                session_id,
+                "assistant",
+                message + " Earlier approved tool results, if any, remain in this conversation.",
+                metadata={
+                    "cancelled": True,
+                    "plan_rejected": exc.decision == "rejected",
+                    "plan_expired": exc.decision == "expired",
+                },
+            )
+            await self._activity(
+                emit, run_id, session_id, "plan_not_approved",
+                f"Tool plan {exc.decision}",
+                "The unapproved batch was not executed. Earlier approved actions are not undone.",
+            )
+            await emit({"type": "message_completed", "message": stopped, "run_id": run_id, "session_id": session_id})
+            await emit({
+                "type": "run_cancelled",
+                "run_id": run_id,
+                "session_id": session_id,
+                "reason": exc.decision,
+            })
+            await emit({"type": "state", "state": "idle", "run_id": run_id, "session_id": session_id})
+            return {"run_id": run_id, "status": "cancelled", "reason": exc.decision}
         except asyncio.CancelledError:
+            self.approvals.cancel_run(run_id)
             self.db.execute(
                 "UPDATE runs SET status = 'cancelled', completed_at = ?, error = 'Stopped by user' WHERE id = ?",
                 (utc_now(), run_id),
@@ -223,6 +308,7 @@ class AgentRuntime:
             await emit({"type": "state", "state": "idle", "run_id": run_id, "session_id": session_id})
             return {"run_id": run_id, "status": "cancelled"}
         except Exception as exc:
+            self.approvals.cancel_run(run_id)
             safe_types = (ProviderError, ToolError, ValueError, PermissionError, RuntimeError)
             message = str(exc) if isinstance(exc, safe_types) else "The agent run failed unexpectedly. Check the server log."
             config = locals().get("config")
@@ -394,6 +480,7 @@ Tool and safety rules:
 - Save memory only when the user explicitly asks or auto-memory is enabled. The memory_save tool enforces this too. Agent-derived memories are pending review and are not recallable until you trust them.
 - Only explicitly trusted memories are included in model context. Pending, quarantined, legacy, and unknown-trust rows must never be recalled.
 - New skills are proposals only. Never claim a proposal is active until the user approves it.
+- In plan-first mode, tool calls are proposals only. Never approve your own plan or claim a call ran before its tool result confirms success. Each new batch needs separate user review.
 - Do not claim to have performed an action unless its tool result confirms success.
 - If a tool fails, explain the failure briefly and offer a useful alternative.
 """
@@ -439,7 +526,134 @@ Tool and safety rules:
             if row["name"]:
                 message["name"] = row["name"]
             messages.append(message)
-        return messages
+
+        # Providers require every assistant tool call to be followed by its
+        # tool result. Rejection, cancellation, or a process interruption can
+        # leave a persisted proposal without one. Supply an honest runtime
+        # result instead of sending an invalid sequence or implying success.
+        normalized: list[dict[str, Any]] = []
+        pending_calls: dict[str, str] = {}
+
+        def flush_missing_calls() -> None:
+            for call_id, name in pending_calls.items():
+                normalized.append({
+                    "role": "tool",
+                    "name": name,
+                    "tool_call_id": call_id,
+                    "content": json.dumps({
+                        "status": "not_executed_unconfirmed",
+                        "error": "No tool result is recorded; treat this call as not executed and do not assume side effects.",
+                    }),
+                })
+            pending_calls.clear()
+
+        for message in messages:
+            role = message.get("role")
+            call_id = message.get("tool_call_id")
+            if role == "tool" and isinstance(call_id, str) and call_id in pending_calls:
+                normalized.append(message)
+                pending_calls.pop(call_id, None)
+                continue
+            if pending_calls:
+                flush_missing_calls()
+            if role == "tool":
+                # A result whose assistant call fell outside the history window
+                # is orphaned and cannot form a valid provider message sequence.
+                continue
+            normalized.append(message)
+            if role == "assistant" and isinstance(message.get("tool_calls"), list):
+                for call in message["tool_calls"]:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    if isinstance(call_id, str) and call_id:
+                        pending_calls[call_id] = str(call.get("name") or "unknown_tool")
+        flush_missing_calls()
+        return normalized
+
+    def _validated_calls(
+        self,
+        proposed: list[ToolCall],
+        allowed_tools: set[str] | None,
+    ) -> list[dict[str, Any]]:
+        """Validate a whole batch before the first side effect can occur."""
+        if len(proposed) > MAX_PLAN_CALLS:
+            raise ToolError(f"A model response may contain at most {MAX_PLAN_CALLS} tool calls.")
+        calls: list[dict[str, Any]] = []
+        identifiers: set[str] = set()
+        for call in proposed:
+            if not isinstance(call, ToolCall):
+                raise ToolError("The provider returned an invalid tool call.")
+            if not isinstance(call.id, str) or not call.id.strip() or len(call.id) > 200:
+                raise ToolError("Every tool call needs a unique ID of 1–200 characters.")
+            if call.id in identifiers:
+                raise ToolError("Tool call IDs must be unique within a model response.")
+            if not isinstance(call.name, str) or not call.name or len(call.name) > 200:
+                raise ToolError("Tool call names must contain 1–200 characters.")
+            # This checks registry exposure, the current skill allowlist, and the
+            # argument schema without invoking the handler.
+            self.tools.validate_call(call.name, call.arguments, allowed_tools)
+            identifiers.add(call.id)
+            calls.append(message_from_call(call))
+        return calls
+
+    async def _wait_for_tool_plan(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        calls: list[dict[str, Any]],
+        summary: str,
+        allowed_tools: set[str] | None,
+        skill_name: str | None,
+        emit: Emitter,
+    ) -> list[dict[str, Any]]:
+        details = {}
+        for call in calls:
+            tool = self.tools.get(call["name"])
+            if tool:
+                details[call["name"]] = tool.public()
+        plan = self.approvals.create(
+            run_id=run_id,
+            session_id=session_id,
+            calls=calls,
+            tool_details=details,
+            allowed_tools=allowed_tools,
+            skill_name=skill_name,
+            summary=summary,
+        )
+        self.db.execute(
+            "UPDATE runs SET status = 'awaiting_approval' WHERE id = ?",
+            (run_id,),
+        )
+        await emit({"type": "state", "state": "awaiting_approval", "run_id": run_id, "session_id": session_id})
+        await emit({"type": "plan_pending", "plan": plan, "run_id": run_id, "session_id": session_id})
+        await self._activity(
+            emit,
+            run_id,
+            session_id,
+            "plan_pending",
+            f"Tool plan awaiting approval · {len(calls)} call{'s' if len(calls) != 1 else ''}",
+            "No call in this batch has executed. Approval is bound to the exact displayed arguments.",
+        )
+        try:
+            decision = await self.approvals.wait(plan["id"], run_id)
+        except BaseException:
+            # Cancellation and unexpected emitter/store failures must not leave a
+            # live pending authorization behind.
+            self.approvals.cancel_run(run_id)
+            raise
+        if decision.status != "approved":
+            raise PlanNotApprovedError(decision.status)
+        self.db.execute("UPDATE runs SET status = 'running' WHERE id = ?", (run_id,))
+        await emit({
+            "type": "plan_resumed",
+            "plan": decision.plan,
+            "run_id": run_id,
+            "session_id": session_id,
+        })
+        # Use the store's private copy, not a mutable event/UI representation.
+        return decision.calls
 
     async def _run_loop(
         self,
@@ -563,7 +777,7 @@ Tool and safety rules:
                         message += f" Local-only policy blocked {blocked_local_only} public fallback candidate(s)."
                     raise ProviderError(message) from primary_error
             self._accumulate_usage(usage_total, response.usage)
-            calls = [message_from_call(call) for call in response.tool_calls]
+            calls = self._validated_calls(response.tool_calls, allowed_tools)
             assistant: dict[str, Any] = {
                 "role": "assistant",
                 "content": response.content or "",
@@ -593,6 +807,16 @@ Tool and safety rules:
                     tool_calls=calls,
                     metadata={"step": step + 1, "skill": skill_name},
                 )
+            if calls and self.db.get_settings().get("tool_approval_mode") == "plan_first":
+                calls = await self._wait_for_tool_plan(
+                    run_id=run_id,
+                    session_id=session_id,
+                    calls=calls,
+                    summary=response.content or "",
+                    allowed_tools=allowed_tools,
+                    skill_name=skill_name,
+                    emit=emit,
+                )
             await emit({"type": "state", "state": "acting", "run_id": run_id, "session_id": session_id, "skill": skill_name})
             for call in calls:
                 await emit(
@@ -612,11 +836,14 @@ Tool and safety rules:
                     allow_memory_write=allow_memory_write,
                     runtime=self,
                     emit=emit,
+                    allowed_tools=allowed_tools,
                 )
                 try:
                     result = await self.tools.execute(call["name"], call["arguments"], context)
                     serialized = serialize_tool_result(result)
                     status = "completed"
+                except PlanNotApprovedError:
+                    raise
                 except Exception as exc:
                     status = "error"
                     safe_message = str(exc) if isinstance(exc, (ToolError, ValueError, PermissionError, RuntimeError)) else "Tool execution failed unexpectedly."

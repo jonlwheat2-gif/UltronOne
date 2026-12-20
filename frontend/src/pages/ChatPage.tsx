@@ -16,9 +16,10 @@ import {
   Wrench,
 } from 'lucide-react'
 import Markdown from '../components/Markdown'
+import AgentPlanPanel from '../components/AgentPlanPanel'
 import { appendTranscript, plainTextForSpeech, recognitionErrorMessage, selectVoice, transcriptFromResults, voiceIdentifier } from '../browserSpeech'
 import { useSpeechVoices } from '../hooks/useSpeechVoices'
-import type { ConnectionState, CoreState, Message, Provider, Session, Settings } from '../types'
+import type { AgentPlan, ConnectionState, CoreState, Message, Provider, Session, Settings } from '../types'
 
 interface ChatPageProps {
   session?: Session
@@ -29,6 +30,9 @@ interface ChatPageProps {
   connection: ConnectionState
   provider?: Provider
   settings: Settings
+  plan: AgentPlan | null
+  planBusy: boolean
+  onReviewPlan: (plan: AgentPlan, approve: boolean) => void | Promise<void>
   prefill: string
   onPrefillConsumed: () => void
   onSend: (content: string) => void | Promise<void>
@@ -103,6 +107,9 @@ export default function ChatPage({
   connection,
   provider,
   settings,
+  plan,
+  planBusy,
+  onReviewPlan,
   prefill,
   onPrefillConsumed,
   onSend,
@@ -132,7 +139,7 @@ export default function ChatPage({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages, streaming, running])
+  }, [messages, streaming, running, plan])
 
   useEffect(() => {
     const textarea = textareaRef.current
@@ -272,7 +279,15 @@ export default function ChatPage({
     setSpeaking(false)
   }
 
-  const stateLabel = running ? (coreState === 'acting' ? 'Executing tools' : coreState === 'responding' ? 'Composing response' : 'Reasoning through the request') : 'Core ready for your next directive'
+  const stateLabel = !running
+    ? 'Core ready for your next directive'
+    : coreState === 'awaiting_approval'
+      ? 'Waiting for your exact-plan decision'
+      : coreState === 'acting'
+        ? 'Executing tools'
+        : coreState === 'responding'
+          ? 'Composing response'
+          : 'Reasoning through the request'
 
   return (
     <div className="chat-page page-enter">
@@ -324,11 +339,12 @@ export default function ChatPage({
                   </div>
                 </div>
               )}
-              {running && !streaming && (
+              {running && !streaming && !plan && (
                 <div className="reasoning-row"><span className="thinking-dots"><i /><i /><i /></span><span>{coreState === 'acting' ? 'Tool execution in progress' : 'Model and runtime are working'}</span></div>
               )}
             </div>
           )}
+          {plan?.status === 'pending' && <AgentPlanPanel plan={plan} busy={planBusy} onReview={onReviewPlan} />}
           <div ref={endRef} />
         </div>
       </div>

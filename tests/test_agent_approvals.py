@@ -1,0 +1,612 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import backend.main as main
+from backend.agent import AgentRuntime
+from backend.agent_approvals import (
+    MAX_PENDING_PLANS,
+    PlanApprovalStore,
+    PlanConflictError,
+    PlanDigestMismatchError,
+)
+from backend.data_lifecycle import DataLifecycle
+from backend.database import Database, utc_now
+from backend.evolution import ProposalStore
+from backend.memory import MemoryStore
+from backend.providers import ModelResponse, ProviderConfig, ProviderError
+from backend.providers.base import ToolCall
+from backend.tools import ToolContext, ToolRegistry, object_schema
+
+
+class SequenceAdapter:
+    def __init__(self, responses: list[ModelResponse | Exception]) -> None:
+        self.responses = list(responses)
+        self.calls: list[list[dict]] = []
+
+    async def complete(self, messages, tools):
+        self.calls.append(copy.deepcopy(messages))
+        if not self.responses:
+            raise ProviderError("The fake provider has no more responses.")
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def isolated_runtime(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[ModelResponse | Exception],
+    *,
+    mode: str = "plan_first",
+    approval_store: PlanApprovalStore | None = None,
+):
+    db = Database(tmp_path / "approval-agent.db")
+    memory = MemoryStore(db)
+    proposals = ProposalStore(db)
+    tools = ToolRegistry(db, memory, proposals, tmp_path / "workspace")
+    runtime = AgentRuntime(
+        db,
+        memory,
+        proposals,
+        tools,
+        None,  # The resolved fake provider never reads the credential vault.
+        approval_store=approval_store,
+    )
+    session_id = "approval-session"
+    now = utc_now()
+    db.execute(
+        "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?, 'Approval test', ?, ?)",
+        (session_id, now, now),
+    )
+    db.set_settings({"tool_approval_mode": mode, "provider_failover": False})
+    adapter = SequenceAdapter(responses)
+    config = ProviderConfig(
+        id="fake-provider",
+        name="Fake provider",
+        kind="openai_compatible",
+        base_url="https://provider.invalid/v1",
+        model="fake-model",
+        local_only=True,
+    )
+    monkeypatch.setattr(
+        runtime,
+        "_resolve_provider",
+        lambda provider_id: (
+            config,
+            adapter,
+            {"id": config.id, "name": config.name, "kind": config.kind, "model": config.model, "local_only": True, "demo": False},
+        ),
+    )
+    executed: list[dict] = []
+
+    async def record(arguments, context):
+        executed.append(copy.deepcopy(arguments))
+        return {"recorded": arguments["value"]}
+
+    tools._add(
+        "record",
+        "Record an exact value with a fake side effect.",
+        object_schema({"value": {"type": "string"}}, ["value"]),
+        record,
+    )
+    tools.get("record").category = "local_write"
+    return runtime, db, tools, adapter, executed, session_id
+
+
+async def next_event(queue: asyncio.Queue, event_type: str) -> dict:
+    async def read():
+        while True:
+            event = await queue.get()
+            if event["type"] == event_type:
+                return event
+
+    return await asyncio.wait_for(read(), timeout=2)
+
+
+def recording_response(value: str = "original") -> ModelResponse:
+    return ModelResponse(
+        content="I prepared one exact recording call.",
+        tool_calls=[ToolCall(id="call-record", name="record", arguments={"value": value})],
+    )
+
+
+@pytest.mark.asyncio
+async def test_plan_approval_is_digest_bound_and_resumes_exact_private_arguments(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response(), ModelResponse(content="Recording finished.")],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+        await queue.put(event)
+
+    runtime.start(session_id, "Record the original value", emit, run_id="run-approve")
+    task = runtime.active_tasks["run-approve"]
+    pending = await next_event(queue, "plan_pending")
+    plan = pending["plan"]
+    original_digest = plan["digest"]
+    assert plan["status"] == "pending"
+    assert plan["calls"][0]["category"] == "local_write"
+    assert plan["calls"][0]["arguments"] == {"value": "original"}
+    assert len(plan["calls"][0]["digest"]) == 64
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert db.query_one("SELECT status FROM runs WHERE id = 'run-approve'")["status"] == "awaiting_approval"
+
+    # Mutating the public event cannot alter the private authorization or resume data.
+    plan["calls"][0]["arguments"]["value"] = "tampered"
+    with pytest.raises(PlanDigestMismatchError):
+        runtime.review_plan(plan["id"], "0" * 64, True)
+    assert executed == []
+    assert not task.done()
+
+    approved = runtime.review_plan(plan["id"], original_digest, True)
+    assert approved["status"] == "approved"
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "completed"
+    assert result["content"] == "Recording finished."
+    assert executed == [{"value": "original"}]
+    assert len(adapter.calls) == 2
+    assert any(
+        message.get("role") == "tool" and "original" in message.get("content", "")
+        for message in adapter.calls[1]
+    )
+    assert runtime.approvals.get(plan["id"])["status"] == "approved"
+    assert not any(event["type"] == "tool_started" for event in events[: events.index(pending)])
+
+
+@pytest.mark.asyncio
+async def test_rejecting_plan_stops_without_execution_or_another_model_call(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record this", emit, run_id="run-reject")
+    task = runtime.active_tasks["run-reject"]
+    pending = await next_event(queue, "plan_pending")
+    rejected = runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], False)
+    assert rejected["status"] == "rejected"
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result == {"run_id": "run-reject", "status": "cancelled", "reason": "rejected"}
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert db.query_one("SELECT status FROM runs WHERE id = 'run-reject'")["status"] == "cancelled"
+    stopped = db.query_one(
+        "SELECT metadata FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY rowid DESC LIMIT 1",
+        (session_id,),
+    )
+    assert '"plan_rejected": true' in stopped["metadata"]
+    with pytest.raises(PlanConflictError):
+        runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+
+
+@pytest.mark.asyncio
+async def test_expiring_plan_fails_closed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+        approval_store=PlanApprovalStore(ttl_seconds=0.02),
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    task = asyncio.create_task(runtime.run(session_id, "Record this", emit, run_id="run-expire"))
+    pending = await next_event(queue, "plan_pending")
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert result["reason"] == "expired"
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert runtime.approvals.get(pending["plan"]["id"])["status"] == "expired"
+    with pytest.raises(PlanConflictError):
+        runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+
+
+@pytest.mark.asyncio
+async def test_automatic_mode_preserves_existing_loop_but_validates_whole_batch(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response(), ModelResponse(content="Automatic finished.")],
+        mode="automatic",
+    )
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    result = await runtime.run(session_id, "Record this", emit, run_id="run-automatic")
+    assert result["status"] == "completed"
+    assert executed == [{"value": "original"}]
+    assert not any(event["type"] == "plan_pending" for event in events)
+
+    invalid_runtime, invalid_db, invalid_tools, invalid_adapter, invalid_executed, invalid_session = isolated_runtime(
+        tmp_path / "invalid",
+        monkeypatch,
+        [
+            ModelResponse(
+                content="Two calls",
+                tool_calls=[
+                    ToolCall(id="valid", name="record", arguments={"value": "must not run"}),
+                    ToolCall(id="invalid", name="missing_tool", arguments={}),
+                ],
+            )
+        ],
+        mode="automatic",
+    )
+    invalid = await invalid_runtime.run(invalid_session, "Record this", run_id="run-invalid")
+    assert invalid["status"] == "failed"
+    assert invalid_executed == []
+    assert len(invalid_adapter.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_execution_allowlist_is_enforced_even_for_hidden_tools(tmp_path) -> None:
+    db = Database(tmp_path / "allowlist.db")
+    tools = ToolRegistry(db, MemoryStore(db), ProposalStore(db), tmp_path / "workspace")
+    context = ToolContext(run_id="run", session_id="session", allowed_tools={"get_datetime"})
+    with pytest.raises(PermissionError, match="allowlist"):
+        await tools.execute("calculate", {"expression": "1 + 1"}, context)
+    with pytest.raises(PermissionError, match="allowlist"):
+        await tools.execute("propose_skill", {
+            "name": "hidden_skill",
+            "description": "A sufficiently long description",
+            "instructions": "Detailed instructions for a hidden skill proposal.",
+            "allowed_tools": [],
+        }, ToolContext(run_id="run", session_id="session", allowed_tools={"propose_skill"}))
+    result = await tools.execute("calculate", {"expression": "1 + 1"}, ToolContext(
+        run_id="run", session_id="session", allowed_tools={"calculate"},
+    ))
+    assert result["result"] == 2
+    assert all(item["category"] for item in tools.capabilities())
+
+
+@pytest.mark.asyncio
+async def test_startup_recovery_and_pending_plan_bound_fail_closed(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(tmp_path, monkeypatch, [])
+    now = utc_now()
+    db.execute(
+        "INSERT INTO runs(id, session_id, status, created_at) VALUES ('stale-run', ?, 'awaiting_approval', ?)",
+        (session_id, now),
+    )
+    assert runtime.recover_startup_runs() == 1
+    stale = db.query_one("SELECT status, error FROM runs WHERE id = 'stale-run'")
+    assert stale["status"] == "failed"
+    assert "No pending plan was resumed" in stale["error"]
+    assert runtime.recover_startup_runs() == 0
+
+    store = PlanApprovalStore()
+    for index in range(MAX_PENDING_PLANS):
+        store.create(
+            run_id=f"run-{index}",
+            session_id="session",
+            calls=[{"id": f"call-{index}", "name": "calculate", "arguments": {"expression": "1"}}],
+            tool_details={},
+            allowed_tools=None,
+            skill_name=None,
+        )
+    with pytest.raises(PlanConflictError, match="Too many"):
+        store.create(
+            run_id="one-too-many",
+            session_id="session",
+            calls=[{"id": "call", "name": "calculate", "arguments": {"expression": "1"}}],
+            tool_details={},
+            allowed_tools=None,
+            skill_name=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_next_turn_after_rejection_has_an_honest_missing_tool_result(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response(), ModelResponse(content="The next turn is valid.")],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record this", emit, run_id="run-rejected-history")
+    task = runtime.active_tasks["run-rejected-history"]
+    pending = await next_event(queue, "plan_pending")
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], False)
+    await asyncio.wait_for(task, timeout=2)
+
+    result = await runtime.run(session_id, "Continue after rejection", emit, run_id="run-next-turn")
+
+    assert result["status"] == "completed"
+    assert executed == []
+    assert len(adapter.calls) == 2
+    provider_messages = adapter.calls[1]
+    missing = [message for message in provider_messages if message.get("tool_call_id") == "call-record"]
+    assert len(missing) == 1
+    assert missing[0]["role"] == "tool"
+    assert "treat this call as not executed" in missing[0]["content"]
+    assert "do not assume side effects" in missing[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_pending_marks_plan_cancelled_without_execution(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record this", emit, run_id="run-cancel")
+    task = runtime.active_tasks["run-cancel"]
+    pending = await next_event(queue, "plan_pending")
+    assert await runtime.cancel("run-cancel") is True
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert runtime.approvals.get(pending["plan"]["id"])["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_confirmed_data_clear_cancels_pending_approval_before_deleting_data(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    async def broadcast(event):
+        return None
+
+    monkeypatch.setattr(main, "runtime", runtime)
+    monkeypatch.setattr(main, "db", db)
+    monkeypatch.setattr(main, "tools", tools)
+    monkeypatch.setattr(main, "data_lifecycle", DataLifecycle(db))
+    monkeypatch.setattr(main, "desktop", SimpleNamespace(revoke_pilot=lambda: None))
+    monkeypatch.setattr(main, "manager", SimpleNamespace(broadcast=broadcast))
+    runtime.start(session_id, "Record this", emit, run_id="run-clear")
+    task = runtime.active_tasks["run-clear"]
+    pending = await next_event(queue, "plan_pending")
+
+    result = await main.clear_local_data(main.DataClearPayload(
+        scope="conversations",
+        confirmation="DELETE",
+    ))
+
+    assert result["removed"]["sessions"] == 1
+    assert task.done()
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert runtime.approvals.get(pending["plan"]["id"])["status"] == "cancelled"
+    assert db.query_one("SELECT id FROM sessions WHERE id = ?", (session_id,)) is None
+    with pytest.raises(PlanConflictError):
+        runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+
+
+@pytest.mark.asyncio
+async def test_lifespan_shutdown_invalidates_pending_approval(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    monkeypatch.setattr(main, "runtime", runtime)
+    monkeypatch.setattr(main, "data_lifecycle", DataLifecycle(db))
+    monkeypatch.setattr(main, "bootstrap", lambda: None)
+    monkeypatch.setattr(main, "desktop", SimpleNamespace(shutdown_pilot=lambda: None))
+    monkeypatch.setattr(main, "reminders", SimpleNamespace(pop_due=lambda: []))
+
+    async with main.lifespan(main.app):
+        runtime.start(session_id, "Record this", emit, run_id="run-shutdown")
+        task = runtime.active_tasks["run-shutdown"]
+        pending = await next_event(queue, "plan_pending")
+        assert not task.done()
+
+    assert task.done()
+    assert executed == []
+    assert len(adapter.calls) == 1
+    assert runtime.approvals.get(pending["plan"]["id"])["status"] == "cancelled"
+    assert db.query_one("SELECT status FROM runs WHERE id = 'run-shutdown'")["status"] == "cancelled"
+    with pytest.raises(PlanConflictError):
+        runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+
+
+@pytest.mark.asyncio
+async def test_each_later_tool_batch_requires_a_fresh_decision(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [
+            recording_response("first"),
+            recording_response("second"),
+            ModelResponse(content="This final response must not be requested after rejection."),
+        ],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record two values", emit, run_id="run-two-batches")
+    task = runtime.active_tasks["run-two-batches"]
+    first = await next_event(queue, "plan_pending")
+    runtime.review_plan(first["plan"]["id"], first["plan"]["digest"], True)
+    second = await next_event(queue, "plan_pending")
+    assert second["plan"]["id"] != first["plan"]["id"]
+    assert second["plan"]["calls"][0]["arguments"] == {"value": "second"}
+    assert executed == [{"value": "first"}]
+    assert len(adapter.calls) == 2
+    runtime.review_plan(second["plan"]["id"], second["plan"]["digest"], False)
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert result["reason"] == "rejected"
+    assert executed == [{"value": "first"}]
+    assert len(adapter.calls) == 2
+
+
+def wait_for_http_run(client: TestClient, run_id: str, expected: set[str]) -> dict:
+    deadline = time.monotonic() + 3
+    latest = None
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/agent/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        latest = response.json()
+        if latest["run"]["status"] in expected:
+            return latest
+        time.sleep(0.01)
+    raise AssertionError(f"Run did not reach {expected}: {latest}")
+
+
+def test_http_fallback_is_asynchronous_and_recovers_exact_plan(
+    client: TestClient,
+    session_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_mode = main.db.get_settings()["tool_approval_mode"]
+    adapter = SequenceAdapter([
+        ModelResponse(
+            content="I prepared a calculation.",
+            tool_calls=[ToolCall(id="http-calc", name="calculate", arguments={"expression": "6 * 7"})],
+        ),
+        ModelResponse(content="The exact result is 42."),
+    ])
+    config = ProviderConfig(
+        id="http-fake",
+        name="HTTP fake",
+        kind="openai_compatible",
+        base_url="https://provider.invalid/v1",
+        model="fake-model",
+        local_only=True,
+    )
+    monkeypatch.setattr(
+        main.runtime,
+        "_resolve_provider",
+        lambda provider_id: (
+            config,
+            adapter,
+            {"id": config.id, "name": config.name, "kind": config.kind, "model": config.model, "local_only": True, "demo": False},
+        ),
+    )
+    main.db.set_settings({"tool_approval_mode": "plan_first", "provider_failover": False})
+    run_id = ""
+    try:
+        accepted = client.post("/api/chat", json={
+            "session_id": session_id,
+            "content": "Calculate six times seven",
+            "wait_for_completion": False,
+        })
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["status"] == "accepted"
+        run_id = accepted.json()["run_id"]
+        pending = wait_for_http_run(client, run_id, {"awaiting_approval"})
+        plan = pending["plan"]
+        assert plan["status"] == "pending"
+        assert plan["calls"][0]["arguments"] == {"expression": "6 * 7"}
+        assert len(adapter.calls) == 1
+
+        mismatch = client.post(f"/api/agent/plans/{plan['id']}/review", json={
+            "plan_digest": "0" * 64,
+            "approve": True,
+        })
+        assert mismatch.status_code == 409
+        approved = client.post(f"/api/agent/plans/{plan['id']}/review", json={
+            "plan_digest": plan["digest"],
+            "approve": True,
+        })
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["plan"]["status"] == "approved"
+        completed = wait_for_http_run(client, run_id, {"completed"})
+        assert completed["run"]["status"] == "completed"
+        messages = client.get(f"/api/sessions/{session_id}/messages").json()["messages"]
+        assert any(message["role"] == "tool" and "42" in message["content"] for message in messages)
+        assert messages[-1]["content"] == "The exact result is 42."
+
+        listed = client.get("/api/agent/plans", params={"session_id": session_id, "status": "approved"})
+        assert listed.status_code == 200
+        assert listed.json()["storage"] == "process_local_expiring"
+        assert [item["id"] for item in listed.json()["plans"]] == [plan["id"]]
+    finally:
+        if run_id:
+            client.post(f"/api/agent/runs/{run_id}/cancel")
+            wait_for_http_run(client, run_id, {"completed", "cancelled", "failed"})
+        main.db.set_settings({"tool_approval_mode": original_mode})
+        client.delete(f"/api/sessions/{session_id}")
+
+
+def test_approval_mode_validation_and_import_neutrality(client: TestClient) -> None:
+    original = main.db.get_settings()["tool_approval_mode"]
+    try:
+        invalid = client.patch("/api/settings", json={"tool_approval_mode": "always"})
+        assert invalid.status_code == 400
+        main.db.set_settings({"tool_approval_mode": "automatic"})
+        exported = client.get("/api/export").json()
+        assert "tool_approval_mode" not in exported["settings"]
+        imported = client.post("/api/import", json={
+            "product": "ULTRON ONE",
+            "schema_version": 6,
+            "settings": {"tool_approval_mode": "plan_first"},
+        })
+        assert imported.status_code == 200, imported.text
+        assert main.db.get_settings()["tool_approval_mode"] == "automatic"
+    finally:
+        main.db.set_settings({"tool_approval_mode": original})

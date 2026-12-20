@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, getApiToken, prepareApi, webSocketUrl } from './api'
+import { pollAgentRunUntilTerminal, terminalAgentRun } from './agentRunPolling'
 import CoreOrb from './components/CoreOrb'
 import DueReminderTray from './components/DueReminderTray'
 import { isNativeShell, nativeInvoke } from './native'
@@ -35,6 +36,8 @@ import ProvidersPage from './pages/ProvidersPage'
 import SettingsPage from './pages/SettingsPage'
 import type {
   ActivityEvent,
+  AgentPlan,
+  AgentRunStatus,
   ConnectionState,
   CoreState,
   Message,
@@ -52,6 +55,7 @@ const emptySettings: Settings = {
   persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
   auto_memory: false, memory_curation: false, memory_retrieval: true, self_evolution: true,
   proactive_suggestions: false, voice_replies: false, provider_failover: false,
+  tool_approval_mode: 'automatic',
   voice_push_to_talk: false, voice_input_language: 'en-US', voice_reply_voice: '',
   voice_reply_rate: 1, voice_reply_pitch: 1,
   session_retention_days: 0, memory_retention_days: 0,
@@ -93,12 +97,12 @@ function CoreRail({ state, running, connection, provider, stats, activities, onN
   activities: ActivityEvent[]
   onNavigate: (page: Page) => void
 }) {
-  const stateLabel = { idle: 'Core idle', thinking: 'Reasoning', acting: 'Executing', responding: 'Responding' }[state]
+  const stateLabel = { idle: 'Core idle', thinking: 'Reasoning', awaiting_approval: 'Approval required', acting: 'Executing', responding: 'Responding' }[state]
   return (
     <aside className="core-rail">
       <div className="core-rail__header"><span className="eyebrow">LIVE CORE</span><span className={`connection-label connection-label--${connection}`}>{connection === 'online' ? <Wifi size={12} /> : <WifiOff size={12} />}{connection}</span></div>
       <CoreOrb state={state} energy={running ? 0.92 : 0.28} />
-      <div className="core-state"><span className={`status-dot status-dot--${state === 'acting' ? 'warning' : state === 'responding' ? 'cyan' : 'ok'}`} /><div><strong>{stateLabel}</strong><span>{running ? 'Live agent run in progress' : 'Ready for your directive'}</span></div></div>
+      <div className="core-state"><span className={`status-dot status-dot--${state === 'acting' || state === 'awaiting_approval' ? 'warning' : state === 'responding' ? 'cyan' : 'ok'}`} /><div><strong>{stateLabel}</strong><span>{running ? 'Live agent run in progress' : 'Ready for your directive'}</span></div></div>
       <button className="core-provider" onClick={() => onNavigate('providers')}><span>ACTIVE INTELLIGENCE</span><strong>{provider?.demo ? 'Local demo runtime' : provider?.name || 'No provider'}</strong><small>{provider?.model || 'Deterministic · no network'}</small></button>
       <div className="core-vitals"><div><strong>{stats.memory.memories}</strong><span>Memories</span></div><div><strong>{stats.capabilities}</strong><span>Tools</span></div><div><strong>{stats.proposals.pending}</strong><span>Review</span></div></div>
       <div className="activity-heading"><span className="eyebrow">ACTIVITY STREAM</span><Activity size={13} /></div>
@@ -128,6 +132,8 @@ export default function App() {
   const [coreState, setCoreState] = useState<CoreState>('idle')
   const [running, setRunning] = useState(false)
   const [activeRun, setActiveRun] = useState<string | null>(null)
+  const [pendingPlan, setPendingPlan] = useState<AgentPlan | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
   const [streaming, setStreaming] = useState<{ content: string; runId: string } | null>(null)
   const [dataVersion, setDataVersion] = useState(0)
   const [dueReminders, setDueReminders] = useState<Reminder[]>([])
@@ -143,8 +149,11 @@ export default function App() {
   const reminderRevisionsRef = useRef<Map<string, ReminderRevision>>(new Map())
   const dueRefreshSequenceRef = useRef(0)
   const activeSessionRef = useRef(activeSessionId)
+  const activeRunRef = useRef<string | null>(activeRun)
+  const pollingRunsRef = useRef<Set<string>>(new Set())
   const handlerRef = useRef<(event: WSEvent) => void>(() => undefined)
   activeSessionRef.current = activeSessionId
+  activeRunRef.current = activeRun
 
   const notify = useCallback((message: string, kind: 'success' | 'error' = 'success') => {
     setToast({ id: Date.now(), message, kind })
@@ -267,16 +276,73 @@ export default function App() {
     return () => { mounted = false }
   }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, refreshDueReminders])
 
+  const applyAgentRunStatus = useCallback((status: AgentRunStatus) => {
+    if (status.run.session_id !== activeSessionRef.current) return
+    const runId = status.run.id
+    if (activeRunRef.current && activeRunRef.current !== runId) return
+    activeRunRef.current = runId
+    setActiveRun(runId)
+    if (status.plan?.status === 'pending') {
+      setPendingPlan(status.plan)
+      setRunning(true)
+      setCoreState('awaiting_approval')
+      return
+    }
+    setPendingPlan((current) => current?.run_id === runId ? null : current)
+    if (terminalAgentRun(status.run.status)) {
+      if (activeRunRef.current === runId) activeRunRef.current = null
+      setActiveRun((current) => current === runId ? null : current)
+      setRunning(false)
+      setCoreState('idle')
+      setStreaming(null)
+    } else if (status.active) {
+      setRunning(true)
+      setCoreState((current) => current === 'awaiting_approval' ? 'thinking' : current)
+    } else {
+      setRunning(false)
+    }
+  }, [])
+
+  const pollAgentRun = useCallback(async (runId: string, sessionId: string) => {
+    if (pollingRunsRef.current.has(runId)) return
+    pollingRunsRef.current.add(runId)
+    try {
+      await pollAgentRunUntilTerminal({
+        isCurrent: () => activeSessionRef.current === sessionId && activeRunRef.current === runId,
+        fetchStatus: () => api.agentRun(runId),
+        onStatus: applyAgentRunStatus,
+        onRetry: (_error, attempt) => {
+          if (attempt === 1) notify('Runtime status was interrupted; retrying automatically.', 'error')
+        },
+      })
+    } finally {
+      pollingRunsRef.current.delete(runId)
+    }
+  }, [applyAgentRunStatus, notify])
+
   const loadMessages = useCallback(async (sessionId: string) => {
     try {
-      const result = await api.messages(sessionId)
-      if (activeSessionRef.current === sessionId) setMessages(result.messages)
+      const [result, planResult] = await Promise.all([api.messages(sessionId), api.agentPlans(sessionId)])
+      if (activeSessionRef.current !== sessionId) return
+      setMessages(result.messages)
+      const pending = planResult.plans.find((item) => item.status === 'pending')
+      if (pending && !activeRunRef.current) {
+        activeRunRef.current = pending.run_id
+        setActiveRun(pending.run_id)
+        void pollAgentRun(pending.run_id, sessionId).catch(() => undefined)
+      }
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not load messages.', 'error')
     }
-  }, [notify])
+  }, [notify, pollAgentRun])
 
   useEffect(() => {
+    activeRunRef.current = null
+    setActiveRun(null)
+    setPendingPlan(null)
+    setPlanBusy(false)
+    setRunning(false)
+    setCoreState('idle')
     setMessages([])
     setStreaming(null)
     if (activeSessionId) void loadMessages(activeSessionId)
@@ -330,14 +396,22 @@ export default function App() {
         void refreshStats()
         void refreshDueReminders()
         if (activeSessionRef.current) void loadMessages(activeSessionRef.current)
-        setRunning(false)
+        if (activeRunRef.current && activeSessionRef.current) void pollAgentRun(activeRunRef.current, activeSessionRef.current).catch(() => undefined)
+        else setRunning(false)
         break
       case 'run_accepted':
-        if (belongsToActive) { setActiveRun(event.run_id); setRunning(true); setCoreState('thinking') }
+        if (belongsToActive) {
+          activeRunRef.current = event.run_id
+          setActiveRun(event.run_id)
+          setPendingPlan(null)
+          setRunning(true)
+          setCoreState('thinking')
+        }
         break
       case 'run_started':
         if (!belongsToActive) break
         setRunning(true)
+        activeRunRef.current = event.run_id
         setActiveRun(event.run_id)
         if (event.user_message) {
           setMessages((current) => {
@@ -348,6 +422,27 @@ export default function App() {
         break
       case 'state':
         if (belongsToActive) setCoreState(event.state || 'idle')
+        break
+      case 'plan_pending':
+        if (belongsToActive && event.plan) {
+          activeRunRef.current = event.run_id
+          setActiveRun(event.run_id)
+          setPendingPlan(event.plan)
+          setRunning(true)
+          setCoreState('awaiting_approval')
+        }
+        break
+      case 'plan_reviewed':
+        if (belongsToActive) {
+          setPendingPlan((current) => current?.id === event.plan?.id ? null : current)
+          if (event.plan?.status === 'approved') setCoreState('thinking')
+        }
+        break
+      case 'plan_resumed':
+        if (belongsToActive) {
+          setPendingPlan((current) => current?.id === event.plan?.id ? null : current)
+          setCoreState('acting')
+        }
         break
       case 'message_delta':
         if (belongsToActive) { setStreaming({ content: event.content || '', runId: event.run_id }); setCoreState('responding') }
@@ -438,10 +533,27 @@ export default function App() {
       }
       case 'run_completed':
       case 'run_cancelled':
-        if (belongsToActive) { setRunning(false); setActiveRun(null); setCoreState('idle'); setStreaming(null); void refreshSessions(); void refreshStats() }
+        if (belongsToActive && (!activeRunRef.current || activeRunRef.current === event.run_id)) {
+          activeRunRef.current = null
+          setRunning(false)
+          setActiveRun(null)
+          setPendingPlan(null)
+          setCoreState('idle')
+          setStreaming(null)
+          void refreshSessions()
+          void refreshStats()
+        }
         break
       case 'run_error':
-        if (belongsToActive) { setRunning(false); setActiveRun(null); setCoreState('idle'); setStreaming(null); notify(event.error || 'Agent run failed.', 'error') }
+        if (belongsToActive && (!activeRunRef.current || activeRunRef.current === event.run_id)) {
+          activeRunRef.current = null
+          setRunning(false)
+          setActiveRun(null)
+          setPendingPlan(null)
+          setCoreState('idle')
+          setStreaming(null)
+          notify(event.error || 'Agent run failed.', 'error')
+        }
         break
       case 'session_updated':
         void refreshSessions()
@@ -463,7 +575,7 @@ export default function App() {
       default:
         break
     }
-  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, refreshDueReminders, loadMessages, onDataChange, onImported])
+  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, refreshDueReminders, loadMessages, pollAgentRun, onDataChange, onImported])
   handlerRef.current = handleEvent
 
   useEffect(() => {
@@ -515,6 +627,9 @@ export default function App() {
       id: `temp-${Date.now()}`, session_id: sessionId, role: 'user', content,
       metadata: { pending: true }, created_at: new Date().toISOString(),
     }
+    activeRunRef.current = null
+    setActiveRun(null)
+    setPendingPlan(null)
     setMessages((current) => [...current, temporary])
     setRunning(true)
     setCoreState('thinking')
@@ -524,28 +639,59 @@ export default function App() {
       socket.send(JSON.stringify({ type: 'message', session_id: sessionId, content, provider_id: settings.active_provider }))
       return
     }
+    let runId = ''
     try {
-      await api.chat(sessionId, content, settings.active_provider)
-      setMessages((current) => current.filter((message) => message.id !== temporary.id))
+      const accepted = await api.chat(sessionId, content, settings.active_provider, false)
+      runId = String(accepted.run_id || '')
+      if (!runId) throw new Error('The runtime did not return a run ID.')
+      activeRunRef.current = runId
+      setActiveRun(runId)
+      await pollAgentRun(runId, sessionId)
       await loadMessages(sessionId)
     } catch (error) {
-      setMessages((current) => current.filter((message) => message.id !== temporary.id))
       notify(error instanceof Error ? error.message : 'Message failed.', 'error')
+      if (!runId || activeRunRef.current === runId) {
+        activeRunRef.current = null
+        setActiveRun(null)
+        setPendingPlan(null)
+        setRunning(false)
+        setCoreState('idle')
+      }
+      // If the run is still waiting, this recovery read can restore its plan.
       await loadMessages(sessionId)
     } finally {
-      setRunning(false)
-      setActiveRun(null)
-      setCoreState('idle')
+      setMessages((current) => current.filter((message) => message.id !== temporary.id))
     }
-  }, [settings.active_provider, notify, loadMessages])
+  }, [settings.active_provider, notify, loadMessages, pollAgentRun])
+
+  const reviewPlan = useCallback(async (plan: AgentPlan, approve: boolean) => {
+    setPlanBusy(true)
+    try {
+      await api.reviewAgentPlan(plan.id, plan.digest, approve)
+      setPendingPlan((current) => current?.id === plan.id ? null : current)
+      if (approve) setCoreState('thinking')
+      notify(approve ? 'Exact plan approved. Tool success will be reported separately.' : 'Plan rejected. The run is stopping; earlier approved actions are not undone.')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not review the tool plan.', 'error')
+    } finally {
+      setPlanBusy(false)
+    }
+  }, [notify])
 
   const cancelRun = useCallback(() => {
-    if (activeRun && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'cancel', run_id: activeRun }))
-    } else {
+    const runId = activeRunRef.current
+    if (!runId) {
       notify('No cancellable live run is connected.', 'error')
+      return
     }
-  }, [activeRun, notify])
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel', run_id: runId }))
+      return
+    }
+    void api.cancelAgentRun(runId).then((result) => {
+      if (!result.cancelled) notify('The run had already finished or could not be cancelled.', 'error')
+    }).catch((error) => notify(error instanceof Error ? error.message : 'Could not cancel the run.', 'error'))
+  }, [notify])
 
   const newSession = useCallback(async () => {
     try {
@@ -642,7 +788,7 @@ export default function App() {
 
         <div className={`content-shell ${page === 'chat' ? 'content-shell--chat' : ''}`}>
           <main className={`main-panel ${page === 'chat' ? 'main-panel--chat' : ''}`}>
-            {page === 'chat' && <ChatPage session={activeSession} messages={messages} running={running} streaming={streaming} coreState={coreState} connection={connection} provider={activeProvider} settings={settings} prefill={prefill} onPrefillConsumed={consumePrefill} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onNavigateToProviders={() => navigate('providers')} />}
+            {page === 'chat' && <ChatPage session={activeSession} messages={messages} running={running} streaming={streaming} coreState={coreState} connection={connection} provider={activeProvider} settings={settings} plan={pendingPlan} planBusy={planBusy} onReviewPlan={reviewPlan} prefill={prefill} onPrefillConsumed={consumePrefill} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onNavigateToProviders={() => navigate('providers')} />}
             {page === 'desktop' && <DesktopPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'memory' && <MemoryPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'evolution' && <EvolutionPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} onPrefillChat={prefillChat} />}

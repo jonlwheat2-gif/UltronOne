@@ -1,5 +1,5 @@
 export type Page = 'chat' | 'desktop' | 'memory' | 'evolution' | 'providers' | 'settings'
-export type CoreState = 'idle' | 'thinking' | 'acting' | 'responding'
+export type CoreState = 'idle' | 'thinking' | 'awaiting_approval' | 'acting' | 'responding'
 export type ConnectionState = 'connecting' | 'online' | 'offline'
 
 export interface Session {
@@ -14,6 +14,46 @@ export interface ToolCall {
   id: string
   name: string
   arguments: Record<string, unknown>
+}
+
+export type AgentPlanStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled'
+
+export interface AgentPlanCall extends ToolCall {
+  digest: string
+  category: string
+  description: string
+}
+
+export interface AgentPlan {
+  id: string
+  run_id: string
+  session_id: string
+  status: AgentPlanStatus
+  digest: string
+  calls: AgentPlanCall[]
+  call_count: number
+  summary: string
+  skill: string | null
+  allowed_tools: string[] | null
+  created_at: string
+  expires_at: string
+  expires_in_seconds: number
+  decided_at: string | null
+}
+
+export interface AgentRunStatus {
+  run: {
+    id: string
+    session_id: string
+    status: 'running' | 'awaiting_approval' | 'completed' | 'cancelled' | 'failed'
+    provider: string
+    model: string
+    error: string | null
+    created_at: string
+    completed_at: string | null
+  }
+  active: boolean
+  plan: AgentPlan | null
 }
 
 export interface Message {
@@ -208,6 +248,7 @@ export interface Capability {
   description: string
   parameters: Record<string, any>
   dynamic: boolean
+  category: string
   status: 'built-in' | 'skill'
 }
 
@@ -229,6 +270,7 @@ export interface Settings {
   voice_reply_rate: number
   voice_reply_pitch: number
   provider_failover: boolean
+  tool_approval_mode: 'automatic' | 'plan_first'
   session_retention_days: number
   memory_retention_days: number
 }

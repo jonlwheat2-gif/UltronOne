@@ -1080,3 +1080,41 @@ input[type="checkbox"] { accent-color: var(--accent); }
   .pilot-plan-action { grid-template-columns: auto minmax(0, 1fr); }
   .pilot-plan-action > span:last-child { grid-column: 2; justify-self: start; }
 }
+
+/* Exact, digest-bound agent tool-plan review */
+.agent-plan-panel { margin: 18px 0 8px; padding: 16px; border: 1px solid rgba(var(--amber-rgb), .32); border-radius: 12px; background: rgba(var(--amber-rgb), .035); }
+.agent-plan-panel__heading { display: flex; align-items: center; gap: 11px; }
+.agent-plan-panel__heading > div { flex: 1; min-width: 0; }
+.agent-plan-panel__heading h3 { margin: 4px 0 0; font-size: 15px; }
+.agent-plan-panel__icon { display: grid; flex: 0 0 auto; width: 36px; height: 36px; place-items: center; border: 1px solid rgba(var(--amber-rgb), .28); border-radius: 9px; color: var(--amber); }
+.agent-plan-panel__count { color: var(--amber); font-family: var(--mono); font-size: 9px; white-space: nowrap; }
+.agent-plan-panel__summary { margin: 13px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
+.agent-plan-panel__calls { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; }
+.agent-plan-panel__calls > li { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-raised); }
+.agent-plan-call__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-plan-call__heading > code { overflow-wrap: anywhere; color: var(--text); font-size: 12px; }
+.agent-plan-call__index { display: grid; width: 22px; height: 22px; place-items: center; border: 1px solid rgba(var(--amber-rgb), .25); border-radius: 50%; color: var(--amber); font-family: var(--mono); font-size: 8px; }
+.agent-plan-call__category { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 7px; letter-spacing: .08em; }
+.agent-plan-call__category--external_search, .agent-plan-call__category--local_write { color: var(--amber); }
+.agent-plan-panel__calls p { margin: 8px 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.agent-plan-panel__calls pre { max-height: 260px; margin: 9px 0; padding: 10px; overflow: auto; border: 1px solid var(--border); border-radius: 7px; background: rgba(0, 0, 0, .2); color: var(--text-soft); font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-plan-panel__calls small { display: block; overflow-wrap: anywhere; color: var(--faint); font-family: var(--mono); font-size: 8px; }
+.agent-plan-panel__warning { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 9px; border-left: 2px solid var(--amber); color: var(--muted); font-size: 10px; line-height: 1.55; }
+.agent-plan-panel__warning svg { flex: 0 0 auto; margin-top: 2px; color: var(--amber); }
+.agent-plan-panel__digest { margin-top: 11px; color: var(--muted); font-size: 9px; }
+.agent-plan-panel__digest summary { cursor: pointer; }
+.agent-plan-panel__digest code { display: block; margin: 9px 0 5px; overflow-wrap: anywhere; color: var(--faint); font-size: 8px; }
+.agent-plan-panel__digest span { color: var(--faint); }
+.agent-plan-panel__actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 14px; }
+.settings-toggle--plan { margin: 12px 0; padding: 11px; border: 1px solid rgba(var(--amber-rgb), .2); border-radius: 9px; background: rgba(var(--amber-rgb), .025); }
+.run-state--awaiting_approval { color: var(--amber); }
+.run-state--awaiting_approval .status-dot { animation: pulse 1s ease infinite; }
+.hud-approval { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; margin: 8px 0; padding: 8px; border: 1px solid rgba(var(--amber-rgb), .3); border-radius: 7px; background: rgba(var(--amber-rgb), .05); color: var(--amber); font-size: 9px; }
+.hud-approval span { flex: 1; }
+@media (max-width: 760px) {
+  .agent-plan-panel__heading { align-items: flex-start; flex-wrap: wrap; }
+  .agent-plan-panel__count { margin-left: 47px; }
+  .agent-plan-call__category { width: 100%; margin-left: 30px; }
+  .agent-plan-panel__actions { align-items: stretch; flex-direction: column-reverse; }
+  .agent-plan-panel__actions button { width: 100%; }
+}

@@ -29,6 +29,7 @@ from pypdf import PdfReader, apply_configuration
 
 from . import __version__
 from .agent import AgentRuntime
+from .agent_approvals import PlanConflictError, PlanDigestMismatchError, PlanNotFoundError
 from .config import (
     API_DOCS,
     DEFAULT_SETTINGS,
@@ -77,7 +78,7 @@ data_lifecycle = DataLifecycle(db)
 
 PROVIDER_KINDS = {"openai", "openai_compatible", "anthropic", "gemini", "ollama"}
 BOOLEAN_SETTINGS = {"auto_memory", "memory_curation", "memory_retrieval", "self_evolution", "proactive_suggestions", "voice_replies", "voice_push_to_talk", "provider_failover"}
-STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider", "voice_input_language", "voice_reply_voice"}
+STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider", "voice_input_language", "voice_reply_voice", "tool_approval_mode"}
 INTEGER_SETTINGS = {"session_retention_days", "memory_retention_days"}
 FLOAT_SETTINGS = {"voice_reply_rate", "voice_reply_pitch"}
 RETENTION_SETTING_KEYS = {"session_retention_days", "memory_retention_days"}
@@ -198,6 +199,11 @@ class ReviewPayload(BaseModel):
     approve: bool
 
 
+class PlanReviewPayload(BaseModel):
+    plan_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    approve: bool
+
+
 class SessionPayload(BaseModel):
     title: str | None = Field(default=None, max_length=120)
 
@@ -206,6 +212,9 @@ class ChatPayload(BaseModel):
     session_id: str
     content: str = Field(min_length=1, max_length=30_000)
     provider_id: str | None = None
+    # Existing API clients retain synchronous behavior. Interactive clients use
+    # false so an approval wait never holds their original HTTP request open.
+    wait_for_completion: bool = True
 
 
 class DesktopTogglePayload(BaseModel):
@@ -334,6 +343,9 @@ def bootstrap() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Approval waiters are process-local. Never leave a previous process's run
+    # looking resumable after its authorization and task have disappeared.
+    runtime.recover_startup_runs()
     data_lifecycle.apply_retention()
     bootstrap()
     last_retention_check = time.monotonic()
@@ -920,10 +932,64 @@ async def chat(payload: ChatPayload) -> dict[str, Any]:
         events.append(event)
 
     run_id = runtime.start(payload.session_id, payload.content, collect, payload.provider_id)
+    if not payload.wait_for_completion:
+        return {"run_id": run_id, "status": "accepted"}
     task = runtime.active_tasks.get(run_id)
     if task:
         return await task
     return {"run_id": run_id, "status": "unknown"}
+
+
+@router.get("/agent/runs/{run_id}")
+async def get_agent_run(run_id: str) -> dict[str, Any]:
+    status = runtime.run_status(run_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Agent run not found.")
+    return status
+
+
+@router.post("/agent/runs/{run_id}/cancel")
+async def cancel_agent_run(run_id: str) -> dict[str, Any]:
+    if not db.query_one("SELECT id FROM runs WHERE id = ?", (run_id,)):
+        raise HTTPException(status_code=404, detail="Agent run not found.")
+    cancelled = await runtime.cancel(run_id)
+    return {"run_id": run_id, "cancelled": cancelled}
+
+
+@router.get("/agent/plans")
+async def list_agent_plans(
+    session_id: str | None = Query(default=None, max_length=128),
+    status: str = Query(default="pending", max_length=32),
+) -> dict[str, Any]:
+    if status not in {"pending", "approved", "rejected", "expired", "cancelled"}:
+        raise HTTPException(status_code=400, detail="Unknown tool plan status.")
+    items = runtime.approvals.list(session_id=session_id or None, status=status)
+    return {
+        "plans": items,
+        "storage": "process_local_expiring",
+        "note": "Pending plans cannot survive restart. Approval binds the exact run, tool allowlist, call IDs, names, and arguments.",
+    }
+
+
+@router.post("/agent/plans/{plan_id}/review")
+async def review_agent_plan(plan_id: str, payload: PlanReviewPayload) -> dict[str, Any]:
+    try:
+        plan = runtime.review_plan(plan_id, payload.plan_digest, payload.approve)
+    except PlanNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (PlanConflictError, PlanDigestMismatchError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    decision = "approved" if payload.approve else "rejected"
+    event = db.add_event(
+        "plan_reviewed",
+        f"Tool plan {decision}",
+        f"Exact plan digest {plan['digest'][:16]}…; {plan['call_count']} call(s). Approval is not evidence of tool success.",
+        run_id=plan["run_id"],
+        session_id=plan["session_id"],
+    )
+    await manager.broadcast({"type": "plan_reviewed", "plan": plan, "run_id": plan["run_id"], "session_id": plan["session_id"]})
+    await manager.broadcast({"type": "activity", "event": event})
+    return {"plan": plan}
 
 
 @router.get("/memories")
@@ -1716,6 +1782,8 @@ async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
             ZoneInfo(values["timezone"])
         except ZoneInfoNotFoundError as exc:
             raise HTTPException(status_code=400, detail="Unknown IANA timezone.") from exc
+    if "tool_approval_mode" in values and values["tool_approval_mode"] not in {"automatic", "plan_first"}:
+        raise HTTPException(status_code=400, detail="Tool approval mode must be 'automatic' or 'plan_first'.")
     if "active_provider" in values:
         selected = values["active_provider"]
         if selected != "demo" and not db.query_one("SELECT id FROM providers WHERE id = ?", (selected,)):
@@ -1780,7 +1848,7 @@ async def export_data() -> dict[str, Any]:
         "proposals": proposals.list(),
         "settings": {
             key: value for key, value in db.get_settings().items()
-            if key not in provider_policy.ROUTING_SETTINGS
+            if key not in provider_policy.ROUTING_SETTINGS and key != "tool_approval_mode"
         },
         "providers": [
             {
