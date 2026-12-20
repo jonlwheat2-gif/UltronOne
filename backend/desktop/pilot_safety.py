@@ -1,11 +1,12 @@
-"""Pure safety logic for the read-only Pilot inspection/dry-run slice.
+"""Pure safety logic for Pilot inspection, review, and visible-stop state.
 
 The command-language and visible-stop interactions are informed by OpenUltron
-(Apache-2.0; see THIRD_PARTY_NOTICES.md). This implementation deliberately does
-not execute streamed model lines and has no mouse/keyboard backend.
+(Apache-2.0; see THIRD_PARTY_NOTICES.md). Streamed model lines are never executed;
+input requires a separately reviewed digest and explicit Strict/Autonomous approval.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -22,9 +23,11 @@ MAX_TOTAL_WAIT_MS = 10_000
 class PilotError(RuntimeError):
     """A sanitized, user-facing Pilot error with an HTTP mapping."""
 
-    def __init__(self, message: str, status_code: int = 400) -> None:
+    def __init__(self, message: str, status_code: int = 400, *, input_attempted: bool = False) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # True only when the Windows adapter may already have sent input.
+        self.input_attempted = input_attempted
 
 
 def safe_text(value: Any, maximum: int = 160) -> str:
@@ -59,7 +62,7 @@ _RISKY_NAME = re.compile(
 )
 _RISKY_KEYS = {
     "alt+f4", "ctrl+w", "ctrl+shift+w", "shift+delete", "delete",
-    "ctrl+shift+delete", "ctrl+alt+delete", "win+l",
+    "ctrl+shift+delete", "win+l",
 }
 _SAFE_KEYS = {
     "enter", "return", "escape", "esc", "tab", "space", "backspace",
@@ -123,7 +126,7 @@ def _parse_action(line: str) -> tuple[str, dict[str, Any]]:
             raise ValueError("key combination is invalid")
         keys = "".join(rest.lower().split())
         if keys not in SUPPORTED_KEYS:
-            raise ValueError("key combination is not supported by this dry-run")
+            raise ValueError("key combination is not supported by the guarded Windows input allowlist")
         return command, {"keys": keys}
     if command == "wait":
         if not re.fullmatch(r"\d+", rest):
@@ -165,20 +168,21 @@ def _result(snapshot_id: str, actions: list[dict[str, Any]], errors: list[str]) 
         state = "confirmation_required"
     else:
         state = "reviewed_dry_run"
+    valid = not errors and not blocked
     return {
         "snapshot_id": snapshot_id,
-        "valid": not errors and not blocked,
+        "valid": valid,
         "review_state": state,
-        "execution": "not_available",
+        "execution": "approval_required" if valid else "not_available",
         "actions": actions,
         "errors": errors[:MAX_PLAN_ACTIONS],
         "blocked_count": blocked,
         "confirmation_required": confirmation and not errors and not blocked,
-        "note": "Complete-plan dry-run only. No mouse, keyboard, window, shell, screenshot, model, or agent-tool action was performed. Element names are untrusted screen text.",
+        "note": "Complete-plan review only; this request performed no mouse, keyboard, window, shell, screenshot, model, or agent-tool action. Execution requires a separate digest-bound Strict or Autonomous approval. Element names are untrusted screen text.",
     }
 
 
-def review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+def _review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
     """Validate a complete plan against one immutable inspected snapshot."""
     snapshot_id = str(snapshot.get("snapshot_id", ""))
     if not isinstance(plan_text, str) or not plan_text.strip():
@@ -246,7 +250,7 @@ def review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
             detail = "Risky shortcut requires separate confirmation before any future execution." if confirmation else "Review the shortcut and foreground window before any future execution."
         elif command == "wait":
             target = f"{raw['milliseconds']} ms"
-            detail = "Dry-run timing only; no sleep was performed."
+            detail = "Reviewed timing only; no sleep was performed during plan review."
         else:
             summary = safe_text(raw.get("summary"), 200)
             blocked = is_sensitive_field(summary) or contains_likely_secret(summary)
@@ -264,8 +268,51 @@ def review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
     return _result(snapshot_id, actions, errors)
 
 
+def compute_plan_digest(snapshot_id: str, plan_text: str) -> str:
+    """Bind execution to the exact reviewed snapshot and command text."""
+    return hashlib.sha256(f"{snapshot_id}\0{plan_text}".encode("utf-8")).hexdigest()
+
+
+def review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    result = _review_plan(plan_text, snapshot)
+    result["plan_digest"] = compute_plan_digest(str(snapshot.get("snapshot_id", "")), plan_text)
+    return result
+
+
+def executable_actions(plan_text: str, reviewed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build private executable actions only after complete public validation.
+
+    Typed text remains in this server-side structure and is never returned or
+    logged. Element IDs come from the reviewed result, not from fresh parsing of
+    untrusted target names.
+    """
+    if not reviewed.get("valid") or reviewed.get("execution") != "approval_required":
+        raise ValueError("Only a valid complete reviewed plan can be prepared for execution.")
+    public_actions = reviewed.get("actions")
+    if not isinstance(public_actions, list):
+        raise ValueError("The reviewed plan has no executable actions.")
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for line in plan_text.splitlines():
+        if line.strip():
+            command, arguments = _parse_action(line)
+            parsed.append((command, arguments))
+    if len(parsed) != len(public_actions):
+        raise ValueError("The reviewed plan changed; review it again.")
+    executable: list[dict[str, Any]] = []
+    for (command, arguments), public in zip(parsed, public_actions, strict=True):
+        if public.get("blocked"):
+            raise ValueError("Blocked actions cannot be prepared for execution.")
+        if command in {"click", "type"}:
+            match = re.match(r"^#([1-9]\d{0,3})\s", str(public.get("target", "")))
+            if not match:
+                raise ValueError("The reviewed element target is unavailable; inspect again.")
+            arguments["element_id"] = int(match.group(1))
+        executable.append({"command": command, "arguments": arguments, "public": public})
+    return executable
+
+
 class StopController:
-    """Testable stop state; global Windows input hooks are intentionally absent."""
+    """Thread-safe stop state shared by execution, Windows hooks, and status."""
 
     def __init__(
         self,
@@ -281,16 +328,19 @@ class StopController:
         self._clock = clock
         self._lock = threading.RLock()
         self._enabled = False
+        self._hook_fault = False
         self.reset()
 
     def reset(self) -> None:
-        """Disarm timing; only an explicit Pilot session can arm it."""
+        """Disarm timing; a Windows hook fault requires a process restart."""
         with self._lock:
             self._enabled = False
             self._escapes: list[float] = []
             self._pointer: tuple[int, int] | None = None
             self._last_activity = self._clock()
-            self._reason = ""
+            if not self._hook_fault:
+                self._hooks_installed = False
+                self._reason = ""
 
     def arm(self) -> None:
         """Start or continue timing for an explicit authorized request."""
@@ -344,16 +394,37 @@ class StopController:
             self._last_activity = now
             return bool(self._reason)
 
+    def note_activity(self, at: float | None = None) -> None:
+        """Synchronize authorized execution activity without moving the pointer baseline."""
+        with self._lock:
+            now = self._clock() if at is None else at
+            self._idle_check(now)
+            if self._enabled and not self._reason:
+                self._last_activity = now
+
     def check_idle(self, at: float | None = None) -> bool:
         with self._lock:
             self._idle_check(self._clock() if at is None else at)
             return bool(self._reason)
+
+    def fail_hooks(self, reason: str) -> None:
+        """Latch a restart-required fault; typed reapproval must not clear it."""
+        with self._lock:
+            self._hook_fault = True
+            self._enabled = False
+            self._reason = safe_text(reason, 160) or "Pilot Stop hooks failed; restart the Windows runtime."
+            self._pointer = None
 
     def stop(self, reason: str = "Pilot stopped by the user.") -> None:
         with self._lock:
             self._enabled = False
             self._reason = safe_text(reason, 160) or "Pilot stopped by the user."
             self._pointer = None
+
+    def set_hooks_installed(self, installed: bool) -> None:
+        """Reflect actual hook-session state; never infer it from opt-in."""
+        with self._lock:
+            self._hooks_installed = bool(installed)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -364,5 +435,6 @@ class StopController:
                 "double_escape_window_seconds": self.escape_window_seconds,
                 "movement_threshold_pixels": self.movement_pixels,
                 "idle_timeout_seconds": self.idle_seconds,
-                "global_input_hooks_installed": False,
+                "global_input_hooks_installed": self._hooks_installed,
+                "global_input_hooks_failed": self._hook_fault,
             }

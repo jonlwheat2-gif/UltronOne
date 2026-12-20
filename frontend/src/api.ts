@@ -13,6 +13,9 @@ import type {
   Message,
   ModelCapability,
   NetworkInventory,
+  PilotActionLog,
+  PilotExecutionMode,
+  PilotExecutionStatus,
   PilotPlan,
   PilotSnapshot,
   PilotWindowList,
@@ -149,7 +152,24 @@ export const api = {
   pilotWindows: () => request<PilotWindowList>('/desktop/pilot/windows', json('POST', {})),
   inspectPilotWindow: (handle: string, title: string, includeText: boolean) => request<PilotSnapshot>('/desktop/pilot/inspect', json('POST', { handle, title, include_text: includeText })),
   reviewPilotPlan: (snapshotId: string, plan: string) => request<PilotPlan>('/desktop/pilot/plan', json('POST', { snapshot_id: snapshotId, plan })),
-  stopPilot: () => request<{ stopped: boolean; active: false; input_executed: false; generation: number; note: string }>('/desktop/pilot/stop', json('POST', {})),
+  executePilot: (snapshotId: string, plan: string, planDigest: string, mode: PilotExecutionMode, confirmation?: string) => request<PilotExecutionStatus>('/desktop/pilot/execute', json('POST', {
+    snapshot_id: snapshotId,
+    plan,
+    plan_digest: planDigest,
+    mode,
+    ...(confirmation !== undefined ? { confirmation } : {}),
+  })),
+  approvePilotAction: (executionId: string, actionIndex: number, actionDigest: string) => request<PilotExecutionStatus>('/desktop/pilot/approve', json('POST', {
+    execution_id: executionId,
+    action_index: actionIndex,
+    action_digest: actionDigest,
+  })),
+  pilotActions: (limit = 50, offset = 0, executionId?: string) => {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+    if (executionId) query.set('execution_id', executionId)
+    return request<PilotActionLog>(`/desktop/pilot/actions?${query.toString()}`)
+  },
+  stopPilot: () => request<{ stopped: boolean; active: false; input_executed: boolean; input_attempted: boolean; generation: number; note: string }>('/desktop/pilot/stop', json('POST', {})),
   openApp: (alias: string) => request<any>('/desktop/open-app', json('POST', { alias })),
   weather: (location: string) => request<any>('/desktop/weather', json('POST', { location })),
   reminders: () => request<{ reminders: Reminder[] }>('/desktop/reminders'),

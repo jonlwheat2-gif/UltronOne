@@ -113,7 +113,9 @@ def test_version_four_import_never_restores_memory_state_or_automation(client: T
             for item in client.get("/api/memory/curation").json()["proposals"]
         )
         exported = client.get("/api/export").json()
-        assert exported["schema_version"] == 5
+        assert exported["schema_version"] == 6
+        assert "pilot_action_log" not in exported
+        assert "pilot_action_logs" not in exported
         assert "memory_curation" in exported
         assert "memory_suppressions" in exported
         assert "memory_edges" not in exported

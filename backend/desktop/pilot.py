@@ -1,7 +1,7 @@
-"""Explicit, read-only Windows UI Automation inspection for Pilot.
+"""Explicit Windows UI Automation inspection and guarded input-driver delegation.
 
-No input execution exists in this module. Snapshots are short-lived, bounded,
-in-memory records used only to validate a complete dry-run plan.
+Snapshots are short-lived, bounded, in-memory records. Execution is coordinated
+by PilotExecutionService; this module never consumes streamed model actions.
 """
 from __future__ import annotations
 
@@ -44,10 +44,12 @@ class PilotService:
         platform_system: Callable[[], str] = platform.system,
         uia_loader: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        input_driver: Any | None = None,
     ) -> None:
         self._platform_system = platform_system
         self._uia_loader = uia_loader
         self._clock = clock
+        self._input_driver = input_driver
         self._lock = threading.RLock()
         self._generation = 0
         self._snapshots: dict[str, dict[str, Any]] = {}
@@ -57,6 +59,13 @@ class PilotService:
     def generation(self) -> int:
         with self._lock:
             return self._generation
+
+    @property
+    def stop_controller(self) -> StopController:
+        return self._stop
+
+    def ensure_generation(self, generation: int) -> None:
+        self._ensure_generation(generation)
 
     @contextmanager
     def guard(self) -> Iterator[None]:
@@ -90,15 +99,18 @@ class PilotService:
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
+            existing = self._stop.snapshot()
+            reason = existing["reason"] or "Pilot stopped from Desktop; pending snapshots and requests were invalidated."
             self._generation += 1
             self._snapshots.clear()
-            self._stop.stop("Pilot stopped from Desktop; pending snapshots and requests were invalidated.")
+            self._stop.stop(reason)
             return {
                 "stopped": True,
                 "active": False,
                 "input_executed": False,
+                "input_attempted": False,
                 "generation": self._generation,
-                "note": "Pending inspection results and dry-run snapshots were cleared. No mouse or keyboard action was performed.",
+                "note": "Pending inspection results, snapshots, and remaining actions were cleared. No further action will be started; verify any in-flight input outcome.",
             }
 
     def authorize(self) -> int:
@@ -114,10 +126,12 @@ class PilotService:
         with self._lock:
             self._purge_expired_locked()
             stop = self._stop.snapshot()
+            hooks_installed = bool(stop["global_input_hooks_installed"])
+            hook_failed = bool(stop["global_input_hooks_failed"])
             stop.update({
                 "explicit_stop": "available",
-                "double_escape": "logic tested; global Windows hook not installed",
-                "physical_mouse": "logic tested; global Windows hook not installed",
+                "double_escape": "FAILED · restart the Windows runtime before re-enabling" if hook_failed else "Windows low-level hook implemented during approved input; real interruption validation pending" if hooks_installed else "Available during approved input; hooks are not installed between actions",
+                "physical_mouse": "FAILED · restart the Windows runtime before re-enabling" if hook_failed else "Windows low-level hook implemented during approved input; real interruption validation pending" if hooks_installed else "Available during approved input; hooks are not installed between actions",
             })
             return {
                 "state": "partial",
@@ -125,11 +139,11 @@ class PilotService:
                 "native_available": available,
                 "inspection_enabled": bool(enabled and available and not stop["stopped"]),
                 "active": False,
-                "input_execution": "disabled",
+                "input_execution": "guarded_windows_only" if available else "unavailable",
                 "snapshot_count": len(self._snapshots),
                 "generation": self._generation,
                 "emergency_stop": stop,
-                "note": "Exact-window read-only UIA inspection and complete-plan dry-run only. No screenshots, durable snapshot storage, model calls, mouse/keyboard execution, or agent tools. Global input hooks and real Windows validation remain pending.",
+                "note": "Exact-window UIA inspection with digest-bound Strict and Autonomous execution. Sensitive fields, fresh target/foreground checks, action bounds, redacted durable logs, watchdog, Stop, and physical-mouse interruption remain mandatory. No screenshots, streamed model actions, or agent tools. Real Windows UIA, SendInput, hook, and interruption validation remains pending.",
             }
 
     def _load_uia(self) -> Any:
@@ -235,6 +249,7 @@ class PilotService:
 
     def _inspect_elements(self, auto: Any, window: Any, include_text: bool) -> dict[str, Any]:
         elements: list[dict[str, Any]] = []
+        execution_elements: list[dict[str, Any]] = []
         texts: list[str] = []
         visited = 0
         redactions = 0
@@ -273,10 +288,18 @@ class PilotService:
                 if len(elements) >= MAX_ELEMENTS:
                     truncated = True
                     break
+                element_id = len(elements) + 1
                 elements.append({
-                    "id": len(elements) + 1,
+                    "id": element_id,
                     "name": display,
                     "type": kind.removesuffix("Control") or "Unknown",
+                    "sensitive": sensitive,
+                })
+                execution_elements.append({
+                    "id": element_id,
+                    "automation_id": safe_text(getattr(raw, "AutomationId", ""), 120),
+                    "name": "" if sensitive else name,
+                    "control_type": kind,
                     "sensitive": sensitive,
                 })
                 if include_text and kind == "TextControl":
@@ -304,6 +327,7 @@ class PilotService:
             "truncated": truncated or text_truncated,
             "text_truncated": text_truncated,
             "warnings": warnings,
+            "execution_elements": execution_elements,
         }
 
     def _purge_expired_locked(self) -> None:
@@ -350,10 +374,12 @@ class PilotService:
                 "text_truncated": inspected["text_truncated"],
                 "warnings": inspected["warnings"],
                 "expires_in_seconds": int(SNAPSHOT_TTL_SECONDS),
-                "note": "Untrusted UI Automation metadata only; no coordinates, screenshots, password values, durable storage, model calls, or input actions. This snapshot expires and is bound to the selected handle and title.",
+                "_execution_elements": inspected["execution_elements"],
+                "note": "Untrusted UI Automation metadata only; no coordinates, screenshots, password values, durable storage, or model calls. This inspection returned no input; execution requires separate approval and fresh validation.",
             }
 
         result = self._with_uia(read)
+        execution_elements = result.pop("_execution_elements")
         with self._lock:
             self._ensure_generation(generation)
             self._purge_expired_locked()
@@ -361,12 +387,51 @@ class PilotService:
                 "created": self._clock(),
                 "generation": generation,
                 "snapshot": copy.deepcopy(result),
+                "execution_elements": copy.deepcopy(execution_elements),
             }
             while len(self._snapshots) > MAX_SNAPSHOTS:
                 oldest = min(self._snapshots, key=lambda key: self._snapshots[key]["created"])
                 del self._snapshots[oldest]
         self._ensure_generation(generation)
         return result
+
+    def execution_snapshot(self, snapshot_id: str, generation: int) -> dict[str, Any]:
+        """Return a private execution copy; public responses never include locators."""
+        with self._lock:
+            self._ensure_generation(generation)
+            self._purge_expired_locked()
+            record = self._snapshots.get(snapshot_id)
+            if record is None or record["generation"] != generation:
+                raise PilotError("The inspection snapshot is unknown or expired. Inspect the selected window again.", 409)
+            snapshot = copy.deepcopy(record["snapshot"])
+            snapshot["execution_elements"] = copy.deepcopy(
+                record.get("execution_elements", record["snapshot"].get("elements", []))
+            )
+            return snapshot
+
+    def _driver(self) -> Any:
+        if self._input_driver is None:
+            if self._platform_system() != "Windows":
+                raise PilotError("Real Pilot input requires the supervised Windows runtime; no input was performed.", 409)
+            from .pilot_input import WindowsInputDriver
+
+            self._input_driver = WindowsInputDriver(
+                platform_system=self._platform_system,
+                uia_loader=self._uia_loader,
+            )
+        return self._input_driver
+
+    def hook_session(self, controller: StopController) -> Any:
+        return self._driver().hook_session(controller)
+
+    def execute_action(
+        self,
+        arguments: dict[str, Any],
+        public: dict[str, Any],
+        snapshot: dict[str, Any],
+        controller: StopController,
+    ) -> None:
+        self._driver().execute_action(arguments, public, snapshot, controller)
 
     def plan(self, *, snapshot_id: str, plan_text: str, generation: int) -> dict[str, Any]:
         with self._lock:

@@ -21,7 +21,7 @@ def add_session(db: Database, session_id: str, timestamp: str) -> None:
     )
 
 
-def test_schema_five_migrates_legacy_columns_and_preserves_data(tmp_path) -> None:
+def test_schema_six_migrates_legacy_columns_and_preserves_data(tmp_path) -> None:
     path = tmp_path / "legacy.db"
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -43,7 +43,7 @@ def test_schema_five_migrates_legacy_columns_and_preserves_data(tmp_path) -> Non
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("PRAGMA user_version")[0] == 6
     memory = db.query_one("SELECT * FROM memories WHERE id = 'legacy-memory'")
     assert memory["content"] == "Legacy retained fact"
     assert memory["last_used_at"] == memory["created_at"]
@@ -53,7 +53,25 @@ def test_schema_five_migrates_legacy_columns_and_preserves_data(tmp_path) -> Non
     assert MemoryStore(db).recall("Legacy retained") == []
     provider_columns = {row["name"] for row in db.query("PRAGMA table_info(providers)")}
     assert "allow_private_network" in provider_columns
-    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
+    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
+    assert db.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
+
+
+def test_schema_five_to_six_adds_pilot_log_and_preserves_existing_data(tmp_path) -> None:
+    path = tmp_path / "version-five.db"
+    db = Database(path)
+    db.execute(
+        "INSERT INTO sessions(id, title, created_at, updated_at) VALUES ('kept', 'Kept session', '2026-01-01', '2026-01-01')"
+    )
+    db.execute("DROP TABLE pilot_action_log")
+    db.execute("DELETE FROM schema_migrations WHERE version = 6")
+    db.execute("PRAGMA user_version = 5")
+
+    reopened = Database(path)
+    assert reopened.query_one("PRAGMA user_version")[0] == 6
+    assert reopened.query_one("SELECT title FROM sessions WHERE id = 'kept'")[0] == "Kept session"
+    assert reopened.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
+    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
 
 
 def test_corrupt_database_is_never_overwritten(tmp_path) -> None:
@@ -168,11 +186,11 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
     assert db.query_one("SELECT id FROM events WHERE type = 'unrelated'") is not None
     result = lifecycle.clear("all", "RESET")
     assert result["scope"] == "all"
-    for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "memory_suppressions", "providers", "proposals", "reminders", "events", "desktop_features"):
+    for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "memory_suppressions", "providers", "proposals", "reminders", "events", "desktop_features", "pilot_action_log"):
         assert db.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"] == 0
     assert db.get_settings()["active_provider"] == "demo"
     assert db.get_settings()["memory_retention_days"] == 0
-    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("PRAGMA user_version")[0] == 6
 
 
 def test_file_backed_credential_key_rotation_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,4 +252,7 @@ def test_retention_settings_validation_and_export_version(client: TestClient) ->
     accepted = client.patch("/api/settings", json={"memory_retention_days": 0, "session_retention_days": 0})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["retention_removed"] == {"sessions": 0, "memories": 0}
-    assert client.get("/api/export").json()["schema_version"] == 5
+    exported = client.get("/api/export").json()
+    assert exported["schema_version"] == 6
+    assert "pilot_action_log" not in exported
+    assert "pilot_action_logs" not in exported

@@ -12,6 +12,7 @@ import backend.desktop.service as desktop_service_module
 import backend.main as main
 from backend.database import Database
 from backend.desktop.pilot import PilotService
+from backend.desktop.pilot_execution import AUTONOMOUS_APPROVAL, PilotExecutionService
 from backend.desktop.pilot_safety import PilotError, StopController, review_plan
 from backend.desktop.service import DesktopService
 
@@ -62,6 +63,22 @@ class FakeUIA:
     @contextmanager
     def UIAutomationInitializerInThread(self):
         yield
+
+
+class FakeInputDriver:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    @contextmanager
+    def hook_session(self, controller: StopController):
+        controller.set_hooks_installed(True)
+        try:
+            yield
+        finally:
+            controller.set_hooks_installed(False)
+
+    def execute_action(self, arguments, public, snapshot, controller) -> None:
+        self.calls.append(dict(arguments))
 
 
 def calculator_uia() -> FakeUIA:
@@ -216,7 +233,7 @@ def test_complete_plan_dry_run_resolves_targets_and_redacts_typed_text() -> None
     )
     assert result["valid"] is True
     assert result["review_state"] == "reviewed_dry_run"
-    assert result["execution"] == "not_available"
+    assert result["execution"] == "approval_required"
     assert len(result["actions"]) == 5
     assert result["confirmation_required"] is False
     assert "12+30=" not in json.dumps(result)
@@ -235,7 +252,7 @@ def test_risky_actions_require_confirmation_but_never_execute() -> None:
     assert result["review_state"] == "confirmation_required"
     assert result["confirmation_required"] is True
     assert [action["risk"] for action in result["actions"][:2]] == ["confirmation", "confirmation"]
-    assert result["execution"] == "not_available"
+    assert result["execution"] == "approval_required"
 
 
 def test_sensitive_fields_and_likely_secrets_are_blocked_without_leaks() -> None:
@@ -402,43 +419,118 @@ def test_feature_availability_typed_approval_and_opt_out_revocation(
         )
 
 
-def test_pilot_http_routes_are_explicit_and_have_no_execution_endpoint(
+def test_pilot_http_routes_require_digest_bound_strict_and_autonomous_approval(
     client: TestClient,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert client.post("/api/desktop/pilot/windows").status_code == 403
     stopped = client.post("/api/desktop/pilot/stop")
     assert stopped.status_code == 200
     assert stopped.json()["input_executed"] is False
+    assert stopped.json()["input_attempted"] is False
 
-    service = make_service()
-    monkeypatch.setattr(main.desktop, "pilot", service)
+    monkeypatch.setattr(main, "NATIVE_SHELL", True)
+    monkeypatch.setattr(desktop_service_module.platform, "system", lambda: "Windows")
     monkeypatch.setattr(
-        main.desktop,
-        "is_enabled",
-        lambda feature_id, native_shell: feature_id == "pilot",
+        desktop_service_module.importlib.util,
+        "find_spec",
+        lambda name: object() if name == "uiautomation" else None,
     )
+    pilot = make_service()
+    driver = FakeInputDriver()
+    executions = PilotExecutionService(Database(tmp_path / "http-execution.db"), pilot, driver=driver)
+    desktop = DesktopService(executions.db, pilot, executions)
+    monkeypatch.setattr(main, "desktop", desktop)
+    desktop.set_enabled("pilot", True, native_shell=True, confirmation="ENABLE PILOT INSPECTION")
+
     listed = client.post("/api/desktop/pilot/windows")
     assert listed.status_code == 200, listed.text
     assert listed.json()["window_count"] == 2
     inspected = client.post("/api/desktop/pilot/inspect", json={
-        "handle": "1001",
-        "title": "Calculator",
-        "include_text": False,
+        "handle": "1001", "title": "Calculator", "include_text": False,
     })
     assert inspected.status_code == 200, inspected.text
     snapshot_id = inspected.json()["snapshot_id"]
-    planned = client.post("/api/desktop/pilot/plan", json={
-        "snapshot_id": snapshot_id,
-        "plan": 'click #2\ndone "One"',
-    })
+    plan_text = 'type #3 "12+30="\ndone "Unique completion claim"'
+    planned = client.post("/api/desktop/pilot/plan", json={"snapshot_id": snapshot_id, "plan": plan_text})
     assert planned.status_code == 200, planned.text
-    assert planned.json()["execution"] == "not_available"
+    assert planned.json()["execution"] == "approval_required"
+    assert "12+30=" not in planned.text
+
+    strict_response = client.post("/api/desktop/pilot/execute", json={
+        "snapshot_id": snapshot_id,
+        "plan": plan_text,
+        "plan_digest": planned.json()["plan_digest"],
+        "mode": "strict",
+    })
+    assert strict_response.status_code == 200, strict_response.text
+    strict = strict_response.json()
+    assert strict["status"] == "awaiting_approval"
+    assert strict["input_attempted"] is False
+    assert driver.calls == []
+    assert "12+30=" not in strict_response.text
+    assert client.get("/api/desktop/status").json()["pilot"]["active"] is True
+    assert client.post("/api/desktop/pilot/windows").status_code == 409
+
+    rejected = client.post("/api/desktop/pilot/approve", json={
+        "execution_id": strict["execution_id"], "action_index": 1, "action_digest": "0" * 64,
+    })
+    assert rejected.status_code == 409
+    assert driver.calls == []
+    approved = client.post("/api/desktop/pilot/approve", json={
+        "execution_id": strict["execution_id"],
+        "action_index": strict["current"]["action"]["index"],
+        "action_digest": strict["current"]["action_digest"],
+    })
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "awaiting_approval"
+    assert approved.json()["input_attempted"] is True
+    assert driver.calls == [{"element_id": 3, "text": "12+30="}]
+    assert client.post("/api/desktop/pilot/windows").status_code == 409
+
+    completed = client.post("/api/desktop/pilot/approve", json={
+        "execution_id": strict["execution_id"],
+        "action_index": approved.json()["current"]["action"]["index"],
+        "action_digest": approved.json()["current"]["action_digest"],
+    })
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+    assert len(driver.calls) == 1
+    assert client.post("/api/desktop/pilot/windows").status_code == 200
+
+    inspected = client.post("/api/desktop/pilot/inspect", json={
+        "handle": "1001", "title": "Calculator", "include_text": False,
+    })
+    snapshot_id = inspected.json()["snapshot_id"]
+    planned = client.post("/api/desktop/pilot/plan", json={"snapshot_id": snapshot_id, "plan": plan_text})
+    autonomous_payload = {
+        "snapshot_id": snapshot_id,
+        "plan": plan_text,
+        "plan_digest": planned.json()["plan_digest"],
+        "mode": "autonomous",
+    }
+    assert client.post("/api/desktop/pilot/execute", json={**autonomous_payload, "confirmation": "yes"}).status_code == 403
+    assert len(driver.calls) == 1
+    autonomous = client.post("/api/desktop/pilot/execute", json={
+        **autonomous_payload, "confirmation": AUTONOMOUS_APPROVAL,
+    })
+    assert autonomous.status_code == 200, autonomous.text
+    assert autonomous.json()["status"] == "completed"
+    assert len(driver.calls) == 2
+
+    logged = client.get("/api/desktop/pilot/actions?limit=100")
+    assert logged.status_code == 200, logged.text
+    assert logged.json()["total"] == 4
+    assert "12+30=" not in logged.text
+    assert "Unique completion claim" not in logged.text
+    filtered = client.get(f"/api/desktop/pilot/actions?execution_id={autonomous.json()['execution_id']}")
+    assert filtered.json()["total"] == 2
+    assert client.get("/api/desktop/pilot/actions?limit=101").status_code == 422
+    assert client.post("/api/desktop/pilot/execute", json={}).status_code == 422
     assert client.post("/api/desktop/pilot/plan", json={
-        "snapshot_id": "not-a-snapshot",
-        "plan": 'done "x"',
+        "snapshot_id": "not-a-snapshot", "plan": 'done "x"',
     }).status_code == 422
-    assert client.post("/api/desktop/pilot/execute", json={}).status_code in {404, 405}
     pilot_paths = {
         getattr(route, "path", "")
         for route in main.router.routes
@@ -448,6 +540,9 @@ def test_pilot_http_routes_are_explicit_and_have_no_execution_endpoint(
         "/api/desktop/pilot/windows",
         "/api/desktop/pilot/inspect",
         "/api/desktop/pilot/plan",
+        "/api/desktop/pilot/execute",
+        "/api/desktop/pilot/approve",
+        "/api/desktop/pilot/actions",
         "/api/desktop/pilot/stop",
     }
 

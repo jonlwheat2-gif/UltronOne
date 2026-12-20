@@ -1037,12 +1037,45 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .pilot-plan-action > div { display: grid; min-width: 0; gap: 3px; }
 .pilot-plan-action strong { overflow-wrap: anywhere; font-family: var(--mono); font-size: 10px; }
 .pilot-plan-action small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.pilot-execution-setup { border-color: rgba(var(--amber-rgb), .32); }
+.pilot-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 11px; }
+.pilot-mode { display: flex; align-items: flex-start; gap: 9px; padding: 11px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.pilot-mode.is-selected { border-color: rgba(var(--amber-rgb), .55); background: rgba(var(--amber-rgb), .045); }
+.pilot-mode input { margin-top: 3px; accent-color: var(--amber); }
+.pilot-mode > span { display: grid; gap: 4px; }
+.pilot-mode strong { font-size: 12px; }
+.pilot-mode small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.pilot-approval-target { display: grid; gap: 5px; margin: 10px 0; padding: 9px; border: 1px dashed var(--border); border-radius: 7px; color: var(--muted); font-size: 9px; }
+.pilot-approval-target code { overflow-wrap: anywhere; color: var(--faint); font-size: 8px; }
+.pilot-autonomous-approval { margin-bottom: 11px; }
+.pilot-autonomous-approval input { font-family: var(--mono); letter-spacing: .04em; }
+.pilot-execution-status { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid rgba(var(--amber-rgb), .35); border-radius: 9px; background: rgba(var(--amber-rgb), .025); }
+.pilot-execution-status--completed { border-color: var(--green); }
+.pilot-execution-status--cancelled, .pilot-execution-status--failed { border-color: var(--red); }
+.pilot-execution-status--completed.pilot-execution-status--uncertain { border-color: var(--amber); }
+.pilot-current-action { display: grid; justify-items: start; gap: 8px; padding: 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-raised); }
+.pilot-current-action > strong { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
+.pilot-current-action p { margin: 0; color: var(--muted); font-size: 10px; }
+.pilot-current-action > code { max-width: 100%; overflow-wrap: anywhere; color: var(--faint); font-size: 8px; }
+.pilot-action-log { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid var(--border); border-radius: 9px; }
+.pilot-action-log__controls, .pilot-action-log__pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pilot-action-log__controls > span, .pilot-action-log__pagination > span { color: var(--muted); font-size: 9px; }
+.pilot-action-log__table { display: grid; max-height: 420px; overflow: auto; }
+.pilot-action-log__row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 9px 4px; border-bottom: 1px solid var(--border); }
+.pilot-action-log__row > span:first-child { color: var(--amber); font-family: var(--mono); font-size: 9px; }
+.pilot-action-log__row > div { display: grid; min-width: 0; gap: 3px; }
+.pilot-action-log__row strong { overflow-wrap: anywhere; font-family: var(--mono); font-size: 10px; }
+.pilot-action-log__row small, .pilot-action-log__row time { color: var(--faint); font-size: 8px; }
+.pilot-action-log__row p { margin: 2px 0 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.pilot-action-log__row time { grid-column: 2; }
 .pilot-panel__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .pilot-panel__footer > span { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10px; }
 .pilot-panel__stop { border-color: var(--red); color: var(--red); }
 @media (max-width: 760px) {
-  .pilot-panel__window-controls, .pilot-element-grid { grid-template-columns: 1fr; }
+  .pilot-panel__window-controls, .pilot-element-grid, .pilot-mode-grid { grid-template-columns: 1fr; }
   .pilot-panel__window-controls .secondary-button { justify-self: start; }
+  .pilot-action-log__row { grid-template-columns: auto minmax(0, 1fr); }
+  .pilot-action-log__row > span:nth-child(3) { grid-column: 2; justify-self: start; }
   .pilot-panel__footer, .pilot-snapshot__heading { align-items: flex-start; flex-direction: column; }
   .pilot-plan-action { grid-template-columns: auto minmax(0, 1fr); }
   .pilot-plan-action > span:last-child { grid-column: 2; justify-self: start; }
