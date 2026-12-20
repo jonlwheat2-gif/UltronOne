@@ -277,7 +277,7 @@ def test_version_five_import_restores_only_suppression_restrictions(client: Test
     assert suppressed.status_code == 200, suppressed.text
     try:
         exported = client.get("/api/export").json()
-        assert exported["schema_version"] == 5
+        assert exported["schema_version"] == 6
         suppression = next(
             row for row in exported["memory_suppressions"]
             if row["content_hash"] == content_hash

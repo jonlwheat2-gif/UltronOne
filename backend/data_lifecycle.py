@@ -108,6 +108,8 @@ class DataLifecycle:
             elif scope == "activity":
                 removed["events"] = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
                 conn.execute("DELETE FROM events")
+                removed["pilot_action_log"] = conn.execute("SELECT COUNT(*) FROM pilot_action_log").fetchone()[0]
+                conn.execute("DELETE FROM pilot_action_log")
             elif scope == "providers":
                 removed["providers"] = conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
                 conn.execute("DELETE FROM providers")
@@ -143,6 +145,7 @@ class DataLifecycle:
             "reminders",
             "events",
             "desktop_features",
+            "pilot_action_log",
         )
         removed: dict[str, int] = {}
         with self.db.transaction() as conn:
@@ -151,7 +154,7 @@ class DataLifecycle:
             # Child tables are explicit as well as protected by foreign keys so
             # reset remains correct if a legacy database has incomplete indexes.
             for table in (
-                "events", "reminders", "desktop_features", "proposals", "runs",
+                "events", "reminders", "desktop_features", "pilot_action_log", "proposals", "runs",
                 "messages", "sessions", "memory_proposal_targets", "memory_proposals",
                 "memory_edges", "memories_fts", "memories", "memory_suppressions",
                 "providers", "settings",

@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -145,6 +145,26 @@ CREATE TABLE IF NOT EXISTS desktop_features (
     enabled INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pilot_action_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    action_index INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    risk TEXT NOT NULL,
+    status TEXT NOT NULL,
+    window_handle TEXT NOT NULL DEFAULT '',
+    window_title TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE(execution_id, action_index)
+);
+CREATE INDEX IF NOT EXISTS idx_pilot_action_log_execution ON pilot_action_log(execution_id, action_index);
+CREATE INDEX IF NOT EXISTS idx_pilot_action_log_created ON pilot_action_log(id DESC);
 
 CREATE TABLE IF NOT EXISTS reminders (
     id TEXT PRIMARY KEY,
@@ -296,6 +316,14 @@ class Database:
                     conn.execute("ALTER TABLE memories ADD COLUMN feedback_signal TEXT NOT NULL DEFAULT ''")
                 if "last_feedback_at" not in current_memory_columns:
                     conn.execute("ALTER TABLE memories ADD COLUMN last_feedback_at TEXT")
+            if version < 6:
+                # v6 adds only the bounded, redacted Pilot action log. The
+                # static CREATE IF NOT EXISTS above upgrades existing v5 files
+                # in this same transaction; no existing user table is rewritten.
+                conn.execute(
+                    "DELETE FROM pilot_action_log WHERE id NOT IN "
+                    "(SELECT id FROM pilot_action_log ORDER BY id DESC LIMIT 5000)"
+                )
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for migration in range(1, SCHEMA_VERSION + 1):

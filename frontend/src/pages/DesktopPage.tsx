@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import NetworkInventoryPanel from '../components/NetworkInventoryPanel'
+import PilotPanel from '../components/PilotPanel'
 import { isNativeShell, nativeInvoke } from '../native'
 import { localDateTimeInputToIso, reminderEditDueInput } from '../reminderUtils'
 import type { DesktopStatus, NativeRuntimeStatus, Reminder } from '../types'
@@ -44,6 +45,7 @@ const nextHourLocal = () => {
 
 const FEATURE_APPROVAL_PHRASES: Record<string, string> = {
   'network-auditor': 'ENABLE NETWORK INVENTORY',
+  pilot: 'ENABLE PILOT INSPECTION',
 }
 
 export default function DesktopPage({ dataVersion, onDataChange, notify }: DesktopPageProps) {
@@ -128,7 +130,7 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
     const approvalPhrase = enabled ? FEATURE_APPROVAL_PHRASES[id] : undefined
     let confirmation: string | undefined
     if (approvalPhrase) {
-      const entered = window.prompt(`Type ${approvalPhrase} to enable ${name}. Inventory stays local and is collected only by a separate button.`)
+      const entered = window.prompt(`Type ${approvalPhrase} to enable ${name}. This does not start collection or input; each use requires a separate explicit action.`)
       if (entered !== approvalPhrase) return
       confirmation = entered
     }
@@ -309,7 +311,7 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
         </section>
 
         <section className="panel native-module-card"><div className="native-module-card__icon"><Mic size={22} /></div><div className="eyebrow">VOICE STACK</div><h3>Native voice</h3><span className="status-badge status-badge--planned">PLANNED</span><p>Offline wake word, faster-whisper STT, neural TTS, Voice ID, and Deep-Vocal DSP are not yet enabled.</p><small>Browser dictation and speech replies remain optional in chat.</small></section>
-        <section className="panel native-module-card"><div className="native-module-card__icon native-module-card__icon--amber"><MousePointer2 size={22} /></div><div className="eyebrow">PILOT / INPUT</div><h3>PC control</h3><span className="status-badge status-badge--planned">PLANNED</span><p>No autonomous mouse or keyboard control is exposed. UI Automation, owner lock, confirmation, and emergency stop must land together.</p><small>Current agent tools cannot click or type on your PC.</small></section>
+        <section className="panel native-module-card"><div className="native-module-card__icon native-module-card__icon--amber"><MousePointer2 size={22} /></div><div className="eyebrow">PILOT / GUARDED WINDOWS INPUT</div><h3>PC inspection & approved execution</h3><span className="status-badge status-badge--partial">PARTIAL</span><p>Exact-window UIA inspection, complete-plan review, Strict per-action approval, and typed Autonomous approval are implemented for supervised Windows runtimes.</p><small>Sensitive-field blocks, fresh target/foreground checks, redacted logs, watchdog, global Stop, and physical-mouse interruption remain mandatory; real Windows validation is pending.</small></section>
       </div>
 
       <div className="desktop-actions-grid">
@@ -341,6 +343,8 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
         </section>
         <section className="panel native-settings-panel"><div className="panel-heading"><div><div className="eyebrow">NATIVE SHELL</div><h3>Window & startup</h3></div><Monitor size={18} /></div><button className="native-setting-row" disabled={!isNativeShell()} onClick={() => void nativeAction('toggle_hud')}><GalleryVerticalEnd size={17} /><div><strong>Floating HUD</strong><span>Always-on-top compact core · Ctrl+Shift+U</span></div><ChevronRight size={15} /></button><button className="native-setting-row" disabled={!isNativeShell()} onClick={() => void nativeAction('set_autostart')}><Zap size={17} /><div><strong>Launch at sign-in</strong><span>Per-user Windows autostart</span></div><span className={`mini-badge ${autostart ? 'mini-badge--ok' : ''}`}>{autostart ? 'ON' : 'OFF'}</span></button><div className="vault-note"><ShieldCheck size={15} /><p>Global shortcuts and tray controls require the packaged Tauri shell. They are disabled in a normal browser.</p></div>{nativeStatus && <div className="system-facts" aria-label="Native runtime diagnostics"><span>Runtime {nativeStatus.ready ? 'ready' : 'starting'} · port {nativeStatus.port}</span><span>PID {nativeStatus.pid || '—'} · {nativeStatus.mode}</span><span>Tray {nativeStatus.trayReady ? 'ready' : 'unavailable'}</span><span>Shortcut {nativeStatus.shortcutReady ? 'registered' : 'unavailable'}</span></div>}</section>
       </div>
+
+      {status && <PilotPanel status={status.pilot} enabled={featureEnabled('pilot')} available={featureControllable('pilot')} onChanged={load} notify={notify} />}
 
       <NetworkInventoryPanel enabled={featureEnabled('network-auditor')} available={featureControllable('network-auditor')} busy={inventoryBusy} onBusyChange={setInventoryBusy} notify={notify} />
 

@@ -40,8 +40,9 @@ from .config import (
     ROOT_DIR,
 )
 from .data_lifecycle import DataLifecycle
-from .database import Database, utc_now
+from .database import SCHEMA_VERSION, Database, utc_now
 from .desktop.inventory import network_inventory
+from .desktop.pilot import PilotError
 from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
@@ -213,6 +214,31 @@ class DesktopTogglePayload(BaseModel):
     confirmation: str | None = Field(default=None, max_length=64)
 
 
+class PilotInspectPayload(BaseModel):
+    handle: str = Field(min_length=1, max_length=20)
+    title: str = Field(min_length=1, max_length=160)
+    include_text: bool = False
+
+
+class PilotPlanPayload(BaseModel):
+    snapshot_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    plan: str = Field(min_length=1, max_length=4000)
+
+
+class PilotExecutePayload(BaseModel):
+    snapshot_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    plan: str = Field(min_length=1, max_length=4000)
+    plan_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    mode: Literal["strict", "autonomous"]
+    confirmation: str | None = Field(default=None, max_length=64)
+
+
+class PilotApprovePayload(BaseModel):
+    execution_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    action_index: int = Field(ge=1, le=12)
+    action_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
 class AppLaunchPayload(BaseModel):
     alias: str = Field(min_length=1, max_length=40)
 
@@ -336,6 +362,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        desktop.shutdown_pilot()
         reminder_task.cancel()
         with suppress(asyncio.CancelledError):
             await reminder_task
@@ -1396,6 +1423,120 @@ def require_desktop_feature(feature_id: str, native_shell: bool) -> None:
         raise HTTPException(status_code=403, detail=f"Enable '{feature_id}' in Desktop before using it.")
 
 
+def require_pilot_generation(request: Request) -> int:
+    try:
+        return desktop.pilot_generation(native_requested(request))
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+def require_pilot_execution_generation(request: Request) -> int:
+    try:
+        return desktop.pilot_execution_generation(native_requested(request))
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/windows")
+async def pilot_windows(request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(desktop.pilot.list_windows, generation)
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/inspect")
+async def pilot_inspect(payload: PilotInspectPayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot.inspect_window,
+            handle=payload.handle,
+            title=payload.title,
+            include_text=payload.include_text,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/plan")
+async def pilot_plan(payload: PilotPlanPayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot.plan,
+            snapshot_id=payload.snapshot_id,
+            plan_text=payload.plan,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/execute")
+async def pilot_execute(payload: PilotExecutePayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_execution_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot_executions.create,
+            snapshot_id=payload.snapshot_id,
+            plan_text=payload.plan,
+            plan_digest=payload.plan_digest,
+            mode=payload.mode,
+            confirmation=payload.confirmation,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/approve")
+async def pilot_approve(payload: PilotApprovePayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_execution_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot_executions.approve,
+            execution_id=payload.execution_id,
+            action_index=payload.action_index,
+            action_digest=payload.action_digest,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/desktop/pilot/actions")
+async def pilot_actions(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=5000),
+    execution_id: str | None = Query(default=None, min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$"),
+) -> dict[str, Any]:
+    # Audit metadata remains readable after Stop/opt-out; this route never arms
+    # inspection or execution and returns only explicit redacted columns.
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot_executions.actions,
+            limit=limit,
+            offset=offset,
+            execution_id=execution_id,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/stop")
+async def pilot_stop() -> dict[str, Any]:
+    # Stop remains available after opt-out and persists the opt-out so pending
+    # or future requests cannot continue without explicit reapproval.
+    return await asyncio.to_thread(desktop.stop_pilot)
+
+
 @router.get("/desktop/system")
 async def desktop_system(request: Request, include_processes: bool = False) -> dict[str, Any]:
     native_shell = native_requested(request)
@@ -1595,6 +1736,7 @@ async def clear_local_data(payload: DataClearPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Stop writers only after confirmation; otherwise a cancelled run or tool
     # could recreate data immediately after the user confirmed its removal.
+    desktop.revoke_pilot()
     tasks = list(runtime.active_tasks.values())
     for task in tasks:
         task.cancel()
@@ -1627,7 +1769,7 @@ async def export_data() -> dict[str, Any]:
     messages = [message_row(row) for row in db.query("SELECT * FROM messages ORDER BY rowid")]
     return {
         "product": "ULTRON ONE",
-        "schema_version": 5,
+        "schema_version": SCHEMA_VERSION,
         "version": __version__,
         "exported_at": utc_now(),
         "sessions": sessions,
@@ -1648,7 +1790,7 @@ async def export_data() -> dict[str, Any]:
             }
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys, the credential encryption key, local routing/failover policy, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
+        "note": "Provider API keys, the credential encryption key, local routing/failover policy, graph edges, desktop feature switches, and Pilot action logs are intentionally excluded and remain local-only. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
     }
 
 
@@ -1661,7 +1803,7 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Import file is not valid JSON data.") from exc
     if encoded_size > 8_000_000:
         raise HTTPException(status_code=413, detail="Import files are limited to 8 MB.")
-    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in {1, 2, 3, 4, 5}:
+    if payload.get("product") != "ULTRON ONE" or payload.get("schema_version", 1) not in set(range(1, SCHEMA_VERSION + 1)):
         raise HTTPException(status_code=400, detail="Unsupported Ultron One export format or schema version.")
 
     sessions_in = payload.get("sessions", [])
@@ -1838,7 +1980,7 @@ async def import_data(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     event = db.add_event("data_imported", "Local data imported", json.dumps(imported))
     await manager.broadcast({"type": "data_imported", "counts": imported})
     await manager.broadcast({"type": "activity", "event": event})
-    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, active skill status, memory trust, feedback, curation history, graph edges, and the automatic-organizer setting were not imported. Exact-text suppression restrictions were restored and matching memories skipped. Other memories and skills were added as pending review; only fresh non-traversable lexical candidates may be computed locally."}
+    return {"imported": imported, "note": "Provider configurations, API keys, tool traces, Pilot action logs, desktop feature switches, active skill status, memory trust, feedback, curation history, graph edges, and the automatic-organizer setting were not imported. Exact-text suppression restrictions were restored and matching memories skipped. Other memories and skills were added as pending review; only fresh non-traversable lexical candidates may be computed locally."}
 
 
 app.include_router(router)

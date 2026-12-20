@@ -280,6 +280,141 @@ export interface DesktopFeature {
   notes?: string
 }
 
+export interface PilotWindow {
+  handle: string
+  title: string
+}
+
+export interface PilotWindowList {
+  mode: 'read-only-exact-window'
+  windows: PilotWindow[]
+  window_count: number
+  truncated: boolean
+  read_error_count: number
+  warnings: string[]
+  note: string
+}
+
+export interface PilotElement {
+  id: number
+  name: string
+  type: string
+  sensitive: boolean
+}
+
+export interface PilotSnapshot {
+  snapshot_id: string
+  mode: 'read-only-uia-metadata'
+  window: PilotWindow
+  elements: PilotElement[]
+  element_count: number
+  text_included: boolean
+  text: string[]
+  visited_count: number
+  redaction_count: number
+  read_error_count: number
+  truncated: boolean
+  text_truncated: boolean
+  warnings: string[]
+  expires_in_seconds: number
+  note: string
+}
+
+export interface PilotPlanAction {
+  index: number
+  command: 'click' | 'type' | 'press' | 'wait' | 'done'
+  target: string
+  risk: 'standard' | 'confirmation' | 'blocked'
+  blocked: boolean
+  confirmation_required: boolean
+  detail: string
+}
+
+export interface PilotPlan {
+  snapshot_id: string
+  valid: boolean
+  review_state: 'invalid' | 'blocked' | 'confirmation_required' | 'reviewed_dry_run'
+  execution: 'approval_required' | 'not_available'
+  plan_digest: string
+  actions: PilotPlanAction[]
+  errors: string[]
+  blocked_count: number
+  confirmation_required: boolean
+  note: string
+}
+
+export type PilotExecutionMode = 'strict' | 'autonomous'
+export type PilotExecutionState = 'awaiting_approval' | 'running' | 'completed' | 'cancelled' | 'failed'
+
+export interface PilotExecutionStatus {
+  execution_id: string
+  mode: PilotExecutionMode
+  status: PilotExecutionState
+  plan_digest: string
+  action_count: number
+  completed_actions: number
+  next_action_index: number | null
+  current: { action: PilotPlanAction; action_digest: string } | null
+  input_executed: boolean
+  input_attempted: boolean
+  global_input_hooks_installed: boolean
+  generation: number
+  note: string
+}
+
+export interface PilotActionLogItem {
+  id: number
+  execution_id: string
+  plan_digest: string
+  mode: PilotExecutionMode
+  action_index: number
+  command: PilotPlanAction['command']
+  target: string
+  risk: PilotPlanAction['risk']
+  status: string
+  window_handle: string
+  window_title: string
+  detail: string
+  created_at: string
+  completed_at: string | null
+}
+
+export interface PilotActionLog {
+  items: PilotActionLogItem[]
+  total: number
+  limit: number
+  offset: number
+  next_offset: number | null
+  truncated: boolean
+  note: string
+}
+
+export interface PilotStatus {
+  state: 'partial'
+  native_shell: boolean
+  native_available: boolean
+  inspection_enabled: boolean
+  active: boolean
+  input_execution: 'guarded_windows_only' | 'unavailable'
+  snapshot_count: number
+  generation: number
+  execution: PilotExecutionStatus | null
+  execution_retiring: boolean
+  emergency_stop: {
+    stopped: boolean
+    reason: string
+    double_escape_window_seconds: number
+    movement_threshold_pixels: number
+    idle_timeout_seconds: number
+    global_input_hooks_installed: boolean
+    global_input_hooks_failed: boolean
+    explicit_stop: 'available'
+    double_escape: string
+    physical_mouse: string
+  }
+  note: string
+}
+
 export interface DesktopStatus {
   platform: string
   native_shell: boolean
@@ -287,7 +422,7 @@ export interface DesktopStatus {
   features: DesktopFeature[]
   counts: { ready: number; partial: number; planned: number; enabled: number; total: number }
   voice: Record<string, any>
-  pilot: Record<string, any>
+  pilot: PilotStatus
 }
 
 export interface Reminder {

@@ -47,9 +47,26 @@ jobs:
         run: |
           npm audit --audit-level=high
           npm audit --audit-level=high --prefix frontend
-      - name: Backend lint and tests
+      - name: Backend lint
+        run: npm run lint
+      - name: Backend tests
+        shell: bash
         run: |
-          npm run lint
-          npm test
+          log="${RUNNER_TEMP}/ultron-pytest.log"
+          set +e
+          node scripts/python.mjs -m pytest --tb=short -ra 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Backend tests::pytest exited ${status}; annotated tail follows"
+            tail -n 60 "$log" | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              printf '::error::%s\n' "$line"
+            done
+          fi
+          exit "$status"
+      - name: Frontend tests
+        run: npm --prefix frontend test
       - name: Frontend typecheck and production build
         run: npm run build

@@ -294,7 +294,7 @@ def test_version_three_trust_survives_but_automatic_edges_become_candidates(tmp_
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("PRAGMA user_version")[0] == 6
     assert db.query_one("SELECT trust FROM memories WHERE id = 'root'")[0] == "trusted"
     assert db.query_one("SELECT reinforcement FROM memories WHERE id = 'root'")[0] == 0
     assert db.query_one("SELECT relation FROM memory_edges")[0] == "lexical_candidate"

@@ -6,6 +6,8 @@ ULTRON ONE was implemented with reference to these exact repositories:
    - Inspected commit: `997ff412572217bbee62c4a698f50a8ea821abe8`.
    - The repository contains an Apache-2.0 `LICENSE` and a `NOTICE` retaining Apache-2.0/OpenJarvis attribution and identifying separately licensed head-scan and WeSpeaker voice-identification assets.
    - Preserve applicable copyright, license, and notice terms when distributing derived code or assets.
+   - Pilot's numbered-control workflow, command-language interaction, risky-action categories, and visible-stop concepts were reviewed at that commit. Ultron One's implementation is an adaptation with exact-window selection, complete-plan dry-run review, bounded/redacted metadata, expiring snapshots, and no streamed or real input execution. No OpenUltron images, cursor artwork, voice models, or other media assets are copied.
+   - The reference Apache-2.0 license and NOTICE are preserved in `licenses/OpenUltron-LICENSE.txt` and `licenses/OpenUltron-NOTICE.txt` for attribution and any future distribution review. Their presence does not relicense ULTRON ONE as a whole.
 
 2. `https://github.com/AbuZar-Ansarii/Ultron/`
    - Inspected commit: `1f16aa19e15e160fd434132c965aded489029a9d`.

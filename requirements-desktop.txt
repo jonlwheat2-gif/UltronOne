@@ -4,7 +4,7 @@ pyinstaller>=6.10,<7
 Pillow>=13,<14
 
 # Install these only for the corresponding opt-in native modules on Windows:
-# pywinauto>=0.6,<1       # Pilot / UI Automation
+uiautomation>=2.0.20,<3; sys_platform == 'win32'  # Pilot read-only UI Automation; feature remains disabled by default
 # pyperclip>=1.9,<2       # Clipboard
 # send2trash>=1.8,<2      # Recoverable file deletion
 # faster-whisper>=1.0,<2  # Offline STT

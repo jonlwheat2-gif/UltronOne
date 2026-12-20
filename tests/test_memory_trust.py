@@ -101,18 +101,18 @@ def test_schema_two_rows_fail_closed_during_current_migration(tmp_path) -> None:
     )
     conn.close()
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("PRAGMA user_version")[0] == 6
     row = db.query_one("SELECT * FROM memories WHERE id = 'old'")
     assert row["trust"] == "auto"
     assert row["trust_reason"] == "legacy_unreviewed"
     assert MemoryStore(db).recall("Old version two") == []
     reopened = Database(path)
-    assert reopened.query_one("PRAGMA user_version")[0] == 5
+    assert reopened.query_one("PRAGMA user_version")[0] == 6
     assert reopened.query_one("SELECT trust FROM memories WHERE id = 'old'")[0] == "auto"
-    assert len(reopened.query("SELECT version FROM schema_migrations")) == 5
+    assert len(reopened.query("SELECT version FROM schema_migrations")) == 6
 
 
-def test_schema_four_to_five_preserves_reviewed_data_and_reopens_without_replaying_demotions(tmp_path) -> None:
+def test_schema_four_upgrade_preserves_reviewed_data_and_reopens_without_replaying_demotions(tmp_path) -> None:
     path = tmp_path / "version-four.db"
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -156,7 +156,7 @@ def test_schema_four_to_five_preserves_reviewed_data_and_reopens_without_replayi
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 5
+    assert db.query_one("PRAGMA user_version")[0] == 6
     assert db.query_one("SELECT COUNT(*) AS count FROM memory_suppressions")["count"] == 0
     migrated = db.query_one("SELECT * FROM memories WHERE id = 'v4-trusted'")
     assert migrated["trust"] == "trusted"
@@ -165,12 +165,12 @@ def test_schema_four_to_five_preserves_reviewed_data_and_reopens_without_replayi
     assert migrated["feedback_count"] == 2
     assert db.query_one("SELECT relation FROM memory_edges WHERE source_id = 'v4-trusted'")[0] == "related"
 
-    # Reopening v5 must not replay the v3 trust demotion or v4 edge conversion.
+    # Reopening the migrated database must not replay older trust/edge migrations.
     reopened = Database(path)
     preserved = reopened.query_one("SELECT * FROM memories WHERE id = 'v4-trusted'")
     assert preserved["trust"] == "trusted" and preserved["reviewed_at"] == migrated["reviewed_at"]
     assert reopened.query_one("SELECT relation FROM memory_edges WHERE source_id = 'v4-trusted'")[0] == "related"
-    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
+    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
 
     store = MemoryStore(reopened)
     suppressed = store.suppress("v4-trusted", "Reviewed v4 cobalt fact")
