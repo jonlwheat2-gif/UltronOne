@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Reminder } from './types'
-import { claimReminderPresentation, clearReminderPresentations, localDateTimeInputToIso, reminderPresentationKey, toLocalDateTimeInput, upsertReminder, withoutReminder } from './reminderUtils'
+import { claimReminderPresentation, clearReminderPresentations, localDateTimeInputToIso, reminderEditDueInput, reminderPresentationKey, toLocalDateTimeInput, upsertReminder, withoutReminder } from './reminderUtils'
 
 const reminder: Reminder = {
   id: 'one', title: 'Call Mom', kind: 'reminder', due_at: '2026-12-19T18:00:00+00:00',
@@ -29,6 +29,14 @@ describe('persistent reminder presentation', () => {
     expect(upsertReminder(current, edited)).toEqual([edited])
     expect(upsertReminder([], reminder)).toEqual([reminder])
     expect(withoutReminder([reminder], reminder.id)).toEqual([])
+  })
+
+  it('keeps future edit dates and prefills overdue rows with a future reschedule time', () => {
+    const now = Date.parse('2026-12-19T17:00:00Z')
+    expect(reminderEditDueInput(reminder, now)).toBe(toLocalDateTimeInput(reminder.due_at))
+    const overdue = { ...reminder, due_at: '2026-12-19T16:00:00+00:00' }
+    expect(reminderEditDueInput(overdue, now)).toBe(toLocalDateTimeInput(new Date(now + 5 * 60_000)))
+    expect(new Date(reminderEditDueInput(overdue, now)).getTime()).toBeGreaterThan(now)
   })
 
   it('round-trips datetime-local values through the browser timezone and rejects past dates', () => {

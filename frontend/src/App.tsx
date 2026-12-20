@@ -367,12 +367,15 @@ export default function App() {
         break
       case 'reminders_changed': {
         const changedId = event.reminder?.id || event.reminder_id
-        if (changedId) {
+        if (event.reminder?.status === 'due') {
+          // A due-state update is not an acknowledgment or a new presentation.
+          // Preserve local dismissal and retry deduplication for this revision.
+          setDueReminders((current) => upsertReminder(current, event.reminder))
+        } else if (changedId) {
           clearReminderPresentations(presentedRemindersRef.current, changedId)
           setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${changedId}:`))))
+          setDueReminders((current) => withoutReminder(current, changedId))
         }
-        if (event.reminder?.status === 'due') setDueReminders((current) => upsertReminder(current, event.reminder))
-        else if (changedId) setDueReminders((current) => withoutReminder(current, changedId))
         void refreshDueReminders()
         onDataChange()
         break
@@ -581,7 +584,7 @@ export default function App() {
   }
 
   if (hudMode) {
-    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} dueReminderCount={dueReminders.length} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
+    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} dueReminderCount={visibleDueReminders.length} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
   }
 
   return (

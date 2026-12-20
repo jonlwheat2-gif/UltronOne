@@ -153,6 +153,8 @@ def test_due_reminder_routes_recover_and_require_explicit_acknowledgment(
     assert acknowledged.status_code == 200, acknowledged.text
     assert acknowledged.json()["reminder"]["status"] == "delivered"
     assert client.post(f"/api/desktop/reminders/{item_id}/delivered").status_code == 409
+    assert client.post(f"/api/desktop/reminders/{item_id}/snooze", json={"minutes": 5}).status_code == 409
+    assert client.post("/api/desktop/reminders/not-present/delivered").status_code == 404
     assert client.get("/api/desktop/reminders/due").json()["reminders"] == []
 
     second = client.post("/api/desktop/timers", json={"seconds": 3600, "label": "Cancel due route"}).json()["reminder"]
@@ -241,7 +243,8 @@ def test_reminder_timezone_edit_snooze_and_due_cancellation(tmp_path) -> None:
     db.execute("UPDATE reminders SET due_at = ? WHERE id = ?", ("2000-01-01T00:00:00+00:00", delivered["id"]))
     assert len(service.pop_due()) == 1
     assert service.acknowledge(delivered["id"])["status"] == "delivered"
-    assert service.snooze(delivered["id"], 5)["status"] == "scheduled"
+    assert service.snooze(delivered["id"], 5) is None
+    assert service.get(delivered["id"])["status"] == "delivered"
 
 
 @pytest.mark.asyncio

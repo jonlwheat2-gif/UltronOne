@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bell, Check, Clock3, ExternalLink, LoaderCircle, Pencil, Trash2, X } from 'lucide-react'
 import type { Reminder } from '../types'
-import { localDateTimeInputToIso, toLocalDateTimeInput } from '../reminderUtils'
+import { localDateTimeInputToIso, reminderEditDueInput } from '../reminderUtils'
 
 interface DueReminderTrayProps {
   reminders: Reminder[]
@@ -32,7 +32,7 @@ export default function DueReminderTray({
   const beginEdit = (reminder: Reminder) => {
     setEditingId(reminder.id)
     setTitle(reminder.title)
-    setDueAt(toLocalDateTimeInput(reminder.due_at))
+    setDueAt(reminderEditDueInput(reminder))
     setFormError('')
   }
 
@@ -65,6 +65,7 @@ export default function DueReminderTray({
               </div>
               {editing ? (
                 <div className="due-reminder-card__edit">
+                  <small className="muted-copy">Saving reschedules this due reminder. Review the future date before saving.</small>
                   <input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} aria-label="Edit reminder title" />
                   <input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} aria-label="Edit reminder due time" />
                   {formError && <span className="form-error">{formError}</span>}

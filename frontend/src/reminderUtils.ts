@@ -46,6 +46,13 @@ export function toLocalDateTimeInput(value: string | Date) {
   return local.toISOString().slice(0, 16)
 }
 
+/** Keep future edits intact; prefill overdue rows with a visible reschedule time. */
+export function reminderEditDueInput(reminder: Pick<Reminder, 'due_at'>, now = Date.now()) {
+  const due = new Date(reminder.due_at)
+  if (Number.isNaN(due.getTime())) return ''
+  return toLocalDateTimeInput(due.getTime() > now ? due : new Date(now + 5 * 60_000))
+}
+
 export function localDateTimeInputToIso(value: string) {
   const date = new Date(value)
   if (!value || Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {

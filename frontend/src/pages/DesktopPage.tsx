@@ -25,7 +25,7 @@ import {
 import { api } from '../api'
 import NetworkInventoryPanel from '../components/NetworkInventoryPanel'
 import { isNativeShell, nativeInvoke } from '../native'
-import { localDateTimeInputToIso, toLocalDateTimeInput } from '../reminderUtils'
+import { localDateTimeInputToIso, reminderEditDueInput } from '../reminderUtils'
 import type { DesktopStatus, NativeRuntimeStatus, Reminder } from '../types'
 
 interface DesktopPageProps {
@@ -40,6 +40,10 @@ const nextHourLocal = () => {
   date.setMinutes(0, 0, 0)
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
   return local.toISOString().slice(0, 16)
+}
+
+const FEATURE_APPROVAL_PHRASES: Record<string, string> = {
+  'network-auditor': 'ENABLE NETWORK INVENTORY',
 }
 
 export default function DesktopPage({ dataVersion, onDataChange, notify }: DesktopPageProps) {
@@ -121,9 +125,16 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
 
   const toggleFeature = async (id: string, enabled: boolean, risk: string, name: string) => {
     if (enabled && ['high', 'privacy'].includes(risk) && !window.confirm(`Enable ${name}? This may expose sensitive local context. You can disable it at any time.`)) return
+    const approvalPhrase = enabled ? FEATURE_APPROVAL_PHRASES[id] : undefined
+    let confirmation: string | undefined
+    if (approvalPhrase) {
+      const entered = window.prompt(`Type ${approvalPhrase} to enable ${name}. Inventory stays local and is collected only by a separate button.`)
+      if (entered !== approvalPhrase) return
+      confirmation = entered
+    }
     setBusyId(id)
     try {
-      await api.setDesktopFeature(id, enabled)
+      await api.setDesktopFeature(id, enabled, confirmation)
       notify(`${name} ${enabled ? 'enabled' : 'disabled'}.`)
       onDataChange()
       await load()
@@ -207,7 +218,7 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
   const beginEditReminder = (item: Reminder) => {
     setEditingReminderId(item.id)
     setEditTitle(item.title)
-    setEditDue(toLocalDateTimeInput(item.due_at))
+    setEditDue(reminderEditDueInput(item))
   }
 
   const saveReminderEdit = async (id: string) => {
@@ -321,7 +332,7 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
             <span className={`status-badge status-badge--${item.status === 'scheduled' ? 'active' : item.status === 'due' ? 'partial' : 'archived'}`}>{item.status}</span>
             <div className="reminder-item__actions">
               {item.status === 'due' && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void acknowledgeReminder(item.id)}><Check size={12} /> Mark delivered</button>}
-              {(item.status === 'scheduled' || item.status === 'due' || item.status === 'delivered') && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void snoozeReminder(item.id, 5)}>+5 min</button>}
+              {(item.status === 'scheduled' || item.status === 'due') && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void snoozeReminder(item.id, 5)}>+5 min</button>}
               {(item.status === 'scheduled' || item.status === 'due') && <button className="icon-button icon-button--small" disabled={busyId === item.id} onClick={() => beginEditReminder(item)} aria-label={`Edit ${item.title}`}><Pencil size={13} /></button>}
               {(item.status === 'scheduled' || item.status === 'due') && <button className="icon-button icon-button--small" disabled={busyId === item.id} onClick={() => void cancelReminder(item.id)} aria-label={`Cancel ${item.title}`}><Trash2 size={13} /></button>}
             </div>

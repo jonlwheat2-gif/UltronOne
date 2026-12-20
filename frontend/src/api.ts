@@ -111,7 +111,7 @@ export const api = {
   settings: () => request<{ settings: Settings }>('/settings'),
   updateSettings: (values: Partial<Settings>) => request<{ settings: Settings }>('/settings', json('PATCH', values)),
   desktopStatus: () => request<DesktopStatus>('/desktop/status'),
-  setDesktopFeature: (featureId: string, enabled: boolean) => request<{ feature: any }>('/desktop/features', json('PATCH', { feature_id: featureId, enabled })),
+  setDesktopFeature: (featureId: string, enabled: boolean, confirmation?: string) => request<{ feature: any }>('/desktop/features', json('PATCH', { feature_id: featureId, enabled, ...(confirmation !== undefined ? { confirmation } : {}) })),
   desktopSystem: (includeProcesses = false) => request<any>(`/desktop/system${includeProcesses ? '?include_processes=true' : ''}`),
   networkInventory: (includeConnections = false) => request<NetworkInventory>(`/desktop/network-inventory${includeConnections ? '?include_connections=true' : ''}`),
   openApp: (alias: string) => request<any>('/desktop/open-app', json('POST', { alias })),

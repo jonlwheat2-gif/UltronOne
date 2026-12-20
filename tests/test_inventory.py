@@ -125,11 +125,25 @@ def test_inventory_api_requires_opt_in_and_forwards_explicit_choice(client: Test
 
     monkeypatch.setattr(main, "network_inventory", fake_inventory)
     try:
-        enabled = client.patch("/api/desktop/features", json={"feature_id": "network-auditor", "enabled": True})
+        missing_approval = client.patch("/api/desktop/features", json={"feature_id": "network-auditor", "enabled": True})
+        assert missing_approval.status_code == 403
+        wrong_approval = client.patch("/api/desktop/features", json={
+            "feature_id": "network-auditor", "enabled": True, "confirmation": "yes",
+        })
+        assert wrong_approval.status_code == 403
+        assert client.get("/api/desktop/network-inventory").status_code == 403
+        assert calls == []
+
+        enabled = client.patch("/api/desktop/features", json={
+            "feature_id": "network-auditor",
+            "enabled": True,
+            "confirmation": "ENABLE NETWORK INVENTORY",
+        })
         assert enabled.status_code == 200, enabled.text
         response = client.get("/api/desktop/network-inventory?include_connections=true")
         assert response.status_code == 200, response.text
         assert response.json()["connections_included"] is True
         assert calls == [True]
     finally:
-        client.patch("/api/desktop/features", json={"feature_id": "network-auditor", "enabled": False})
+        disabled = client.patch("/api/desktop/features", json={"feature_id": "network-auditor", "enabled": False})
+        assert disabled.status_code == 200, disabled.text
