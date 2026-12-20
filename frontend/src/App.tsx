@@ -24,7 +24,8 @@ import { api, getApiToken, prepareApi, webSocketUrl } from './api'
 import CoreOrb from './components/CoreOrb'
 import DueReminderTray from './components/DueReminderTray'
 import { isNativeShell, nativeInvoke } from './native'
-import { claimReminderPresentation, clearReminderPresentations, reminderPresentationKey, upsertReminder, withoutReminder } from './reminderUtils'
+import { acceptReminderRevision, claimReminderPresentation, clearReminderPresentations, reminderPresentationKey, upsertReminder, withoutReminder } from './reminderUtils'
+import type { ReminderRevision } from './reminderUtils'
 import ChatPage from './pages/ChatPage'
 import DesktopPage from './pages/DesktopPage'
 import EvolutionPage from './pages/EvolutionPage'
@@ -139,6 +140,7 @@ export default function App() {
   const [toast, setToast] = useState<{ id: number; message: string; kind: 'success' | 'error' } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const presentedRemindersRef = useRef<Set<string>>(new Set())
+  const reminderRevisionsRef = useRef<Map<string, ReminderRevision>>(new Map())
   const dueRefreshSequenceRef = useRef(0)
   const activeSessionRef = useRef(activeSessionId)
   const handlerRef = useRef<(event: WSEvent) => void>(() => undefined)
@@ -209,7 +211,27 @@ export default function App() {
     const sequence = ++dueRefreshSequenceRef.current
     try {
       const result = await api.dueReminders()
-      if (sequence === dueRefreshSequenceRef.current) setDueReminders(result.reminders)
+      if (sequence !== dueRefreshSequenceRef.current) return
+      const nextRevisions = new Map(reminderRevisionsRef.current)
+      const accepted: Reminder[] = []
+      const deferred = new Set<string>()
+      for (const reminder of result.reminders) {
+        if (acceptReminderRevision(nextRevisions, reminder)) accepted.push(reminder)
+        else if (nextRevisions.get(reminder.id)?.status === 'due') deferred.add(reminder.id)
+      }
+      reminderRevisionsRef.current = nextRevisions
+      setDueReminders((current) => {
+        const currentById = new Map(current.map((reminder) => [reminder.id, reminder]))
+        const next = accepted.map((reminder) => {
+          const existing = currentById.get(reminder.id)
+          return existing ? upsertReminder([existing], reminder)[0] : reminder
+        })
+        for (const id of deferred) {
+          const existing = currentById.get(id)
+          if (existing && !next.some((reminder) => reminder.id === id)) next.push(existing)
+        }
+        return next
+      })
     } catch {
       // The socket retry and the next explicit refresh remain available.
     }
@@ -221,6 +243,8 @@ export default function App() {
   }, [refreshStats])
 
   const onImported = useCallback(async () => {
+    // Imported/cleared data is a new authoritative snapshot, not an older socket revision.
+    reminderRevisionsRef.current.clear()
     await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents(), refreshDueReminders()])
     onDataChange()
   }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, refreshDueReminders, onDataChange])
@@ -265,6 +289,10 @@ export default function App() {
       if (action === 'acknowledge') reminder = (await api.acknowledgeReminder(id)).reminder
       else if (action === 'cancel') {
         await api.cancelReminder(id)
+        const currentRevision = reminderRevisionsRef.current.get(id)
+        acceptReminderRevision(reminderRevisionsRef.current, {
+          id, due_at: currentRevision?.due_at || '', status: 'cancelled',
+        })
         setDueReminders((current) => withoutReminder(current, id))
         setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
         clearReminderPresentations(presentedRemindersRef.current, id)
@@ -276,6 +304,7 @@ export default function App() {
         if (title === undefined || dueAt === undefined) throw new Error('Reminder title and due time are required.')
         reminder = (await api.editReminder(id, title, dueAt)).reminder
       } else reminder = (await api.snoozeReminder(id, action === 'snooze5' ? 5 : 15)).reminder
+      acceptReminderRevision(reminderRevisionsRef.current, reminder)
       setDueReminders((current) => withoutReminder(current, id))
       setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
       clearReminderPresentations(presentedRemindersRef.current, id)
@@ -366,13 +395,25 @@ export default function App() {
         onDataChange()
         break
       case 'reminders_changed': {
-        const changedId = event.reminder?.id || event.reminder_id
-        if (changedId) {
+        const changed = event.reminder as Reminder | undefined
+        const changedId = changed?.id || event.reminder_id
+        if (changed?.id) {
+          if (!acceptReminderRevision(reminderRevisionsRef.current, changed)) break
+        } else if (changedId) {
+          const currentRevision = reminderRevisionsRef.current.get(changedId)
+          if (!acceptReminderRevision(reminderRevisionsRef.current, {
+            id: changedId, due_at: currentRevision?.due_at || '', status: 'cancelled',
+          })) break
+        }
+        if (changed?.status === 'due') {
+          // A due-state update is not an acknowledgment or a new presentation.
+          // Preserve local dismissal and retry deduplication for this revision.
+          setDueReminders((current) => upsertReminder(current, changed))
+        } else if (changedId) {
           clearReminderPresentations(presentedRemindersRef.current, changedId)
           setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${changedId}:`))))
+          setDueReminders((current) => withoutReminder(current, changedId))
         }
-        if (event.reminder?.status === 'due') setDueReminders((current) => upsertReminder(current, event.reminder))
-        else if (changedId) setDueReminders((current) => withoutReminder(current, changedId))
         void refreshDueReminders()
         onDataChange()
         break
@@ -380,6 +421,7 @@ export default function App() {
       case 'reminder_due': {
         const reminder = event.reminder as Reminder | undefined
         if (!reminder?.id || reminder.status !== 'due') break
+        if (!acceptReminderRevision(reminderRevisionsRef.current, reminder)) break
         setDueReminders((current) => upsertReminder(current, reminder))
         if (claimReminderPresentation(presentedRemindersRef.current, reminder)) {
           notify(`${reminder.kind === 'timer' ? 'Timer' : 'Reminder'}: ${reminder.title}`)
@@ -581,7 +623,7 @@ export default function App() {
   }
 
   if (hudMode) {
-    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} dueReminderCount={dueReminders.length} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
+    return <><HudPage coreState={coreState} connection={connection} running={running} messages={messages} provider={activeProvider} settings={settings} dueReminderCount={visibleDueReminders.length} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onOpenMain={openMain} onClose={closeHud} />{toast && <div className={`toast toast--${toast.kind}`}>{toast.message}</div>}</>
   }
 
   return (

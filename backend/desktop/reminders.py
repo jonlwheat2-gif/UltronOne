@@ -105,7 +105,7 @@ class ReminderService:
         due_utc = datetime.now(timezone.utc) + timedelta(minutes=minutes)
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM reminders WHERE id = ? AND status IN ('scheduled', 'due', 'delivered')",
+                "SELECT * FROM reminders WHERE id = ? AND status IN ('scheduled', 'due')",
                 (item_id,),
             ).fetchone()
             if row is None:

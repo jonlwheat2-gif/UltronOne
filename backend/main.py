@@ -179,6 +179,7 @@ class ChatPayload(BaseModel):
 class DesktopTogglePayload(BaseModel):
     feature_id: str
     enabled: bool
+    confirmation: str | None = Field(default=None, max_length=64)
 
 
 class AppLaunchPayload(BaseModel):
@@ -1162,7 +1163,9 @@ async def desktop_status(request: Request) -> dict[str, Any]:
 @router.patch("/desktop/features")
 async def toggle_desktop_feature(payload: DesktopTogglePayload, request: Request) -> dict[str, Any]:
     try:
-        feature = desktop.set_enabled(payload.feature_id, payload.enabled, native_requested(request))
+        feature = desktop.set_enabled(
+            payload.feature_id, payload.enabled, native_requested(request), payload.confirmation,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -1269,7 +1272,7 @@ async def snooze_desktop_reminder(reminder_id: str, payload: ReminderSnoozePaylo
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if item is None:
-        raise HTTPException(status_code=409, detail="Cancelled reminders cannot be snoozed.")
+        raise HTTPException(status_code=409, detail="Only scheduled or due reminders can be snoozed.")
     await manager.broadcast({"type": "reminders_changed", "reminder": item})
     return {"reminder": item}
 
@@ -1278,6 +1281,8 @@ async def snooze_desktop_reminder(reminder_id: str, payload: ReminderSnoozePaylo
 async def acknowledge_desktop_reminder(reminder_id: str) -> dict[str, Any]:
     # Acknowledgment remains available even if the feature was disabled after
     # the item became due, so a connected client can always drain the outbox.
+    if reminders.get(reminder_id) is None:
+        raise HTTPException(status_code=404, detail="Reminder not found.")
     item = reminders.acknowledge(reminder_id)
     if item is None:
         raise HTTPException(status_code=409, detail="Reminder is not awaiting delivery acknowledgment.")

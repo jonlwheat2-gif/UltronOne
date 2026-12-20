@@ -10,6 +10,7 @@ from .catalog import FEATURES, FEATURE_MAP
 
 # Only controls backed by real implementation in this pass may be toggled.
 CONTROLLABLE_NATIVE = {"system-monitor", "open-app", "weather-report", "reminder", "quick-timer", "network-auditor"}
+FEATURE_APPROVAL_PHRASES = {"network-auditor": "ENABLE NETWORK INVENTORY"}
 
 
 class DesktopService:
@@ -63,7 +64,9 @@ class DesktopService:
             })
         return result
 
-    def set_enabled(self, feature_id: str, enabled: bool, native_shell: bool = False) -> dict[str, Any]:
+    def set_enabled(
+        self, feature_id: str, enabled: bool, native_shell: bool = False, confirmation: str | None = None,
+    ) -> dict[str, Any]:
         feature = FEATURE_MAP.get(feature_id)
         if not feature:
             raise ValueError("Unknown desktop feature.")
@@ -74,6 +77,9 @@ class DesktopService:
             raise PermissionError("This feature has no safe native control in the current build. Its status is shown honestly as partial or planned.")
         if enabled and feature["risk"] in {"high", "privacy"} and feature["id"] not in CONTROLLABLE_NATIVE:
             raise PermissionError("Explicit high-risk approval is required.")
+        approval_phrase = FEATURE_APPROVAL_PHRASES.get(feature_id)
+        if enabled and approval_phrase and confirmation != approval_phrase:
+            raise PermissionError(f"Type '{approval_phrase}' to enable {feature['name']}.")
         self.db.execute(
             "INSERT INTO desktop_features(feature_id, enabled, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(feature_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
