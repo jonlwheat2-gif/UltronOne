@@ -17,7 +17,8 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import ProviderInsights from '../components/ProviderInsights'
-import type { ModelCapability, Provider } from '../types'
+import LocalModelInventoryPanel from '../components/LocalModelInventoryPanel'
+import type { LocalModelRuntime, ModelCapability, Provider } from '../types'
 import { capabilityText } from '../providerUtils'
 
 interface ProvidersPageProps {
@@ -87,6 +88,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
   const [modelChoices, setModelChoices] = useState<string[]>([])
   const [modelDetails, setModelDetails] = useState<ModelCapability[]>([])
   const [discoveryTruncated, setDiscoveryTruncated] = useState(false)
+  const [inventoryRuntime, setInventoryRuntime] = useState<LocalModelRuntime>('ollama')
   const [testResult, setTestResult] = useState<any>(null)
 
   const activeProvider = providers.find((provider) => provider.id === activeId)
@@ -113,6 +115,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
     setModelChoices([])
     setModelDetails([])
     setDiscoveryTruncated(false)
+    setInventoryRuntime('ollama')
   }
 
   const edit = (provider: Provider) => {
@@ -122,10 +125,12 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
     setModelChoices([])
     setModelDetails([])
     setDiscoveryTruncated(false)
+    setInventoryRuntime(provider.kind === 'ollama' ? 'ollama' : 'lmstudio')
   }
 
   const applyPreset = (preset: typeof presets[number]) => {
     const localPreset = preset.id === 'ollama' || preset.id === 'lmstudio'
+    if (localPreset) setInventoryRuntime(preset.id === 'lmstudio' ? 'lmstudio' : 'ollama')
     setForm((current) => ({ ...current, name: current.name || preset.label, kind: preset.kind, base_url: preset.base_url, model: preset.model, allow_private_network: false, local_only: localPreset }))
     setTestResult(null)
     setModelChoices([])
@@ -302,6 +307,7 @@ export default function ProvidersPage({ providers, activeId, onChanged, notify }
             <label className="checkbox-field"><input type="checkbox" checked={form.local_only} onChange={(event) => setForm({ ...form, local_only: event.target.checked })} /><span>Block public provider addresses (local-only) <em>Enforced after DNS resolution for chats, failover, tests, and discovery. Loopback/private LAN only; LAN still needs the permission above.</em></span></label>
             <label className="checkbox-field"><input type="checkbox" checked={form.make_active} onChange={(event) => setForm({ ...form, make_active: event.target.checked })} /><span>Make this the active provider after saving</span></label>
           </div>
+          <LocalModelInventoryPanel baseUrl={form.base_url} apiKey={form.api_key} allowPrivateNetwork={form.allow_private_network} localOnly={form.local_only} runtime={inventoryRuntime} disabled={busy || testing || discovering} onRuntimeChange={setInventoryRuntime} onSelectModel={(id) => { setForm((current) => ({ ...current, model: id })); notify('Model ID filled. Review and save the provider to use it.') }} notify={notify} />
           {testResult && <div className={`test-result ${testResult.ok ? 'test-result--ok' : 'test-result--error'}`}>
             <div>{testResult.ok ? <Check size={15} /> : <RefreshCw size={15} />}<strong>{testResult.ok ? 'Connection verified' : 'Connection failed'}</strong></div>
             <p>{testResult.ok ? testResult.content || 'Provider responded successfully.' : testResult.error}</p>

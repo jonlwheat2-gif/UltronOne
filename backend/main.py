@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -53,6 +53,7 @@ from .network import NetworkPolicyError, PinnedHTTPTransport, validate_local_onl
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
 from .providers import policy as provider_policy
 from .providers.capabilities import normalize_model_details
+from .providers.local_models import LocalModelError, inspect_local_runtime
 from .providers.telemetry import ProviderTelemetry
 from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
 from .security import CredentialVault
@@ -116,6 +117,13 @@ class ProviderDiagnosticPayload(ProviderPayload):
 
 class ProviderRoutingResetPayload(BaseModel):
     confirmation: str = Field(min_length=1, max_length=32)
+
+
+class LocalModelInventoryPayload(BaseModel):
+    runtime: Literal["ollama", "lmstudio"]
+    base_url: str = Field(min_length=8, max_length=2000)
+    api_key: str | None = Field(default=None, max_length=20_000)
+    allow_private_network: bool = False
 
 
 class MemoryPayload(BaseModel):
@@ -765,6 +773,20 @@ async def test_saved_provider(provider_id: str) -> dict[str, Any]:
 @router.post("/providers/test")
 async def test_unsaved_provider(payload: ProviderDiagnosticPayload) -> dict[str, Any]:
     return await test_provider_config(diagnostic_provider_config(payload))
+
+
+@router.post("/providers/local-models")
+async def local_model_inventory(payload: LocalModelInventoryPayload) -> dict[str, Any]:
+    """Explicit read-only inventory; saved credentials and provider policy are not used."""
+    try:
+        return await inspect_local_runtime(
+            runtime=payload.runtime,
+            base_url=payload.base_url,
+            api_key=(payload.api_key or "").strip(),
+            allow_private_network=payload.allow_private_network,
+        )
+    except LocalModelError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post("/providers/models")
