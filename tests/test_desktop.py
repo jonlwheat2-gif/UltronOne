@@ -19,8 +19,8 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert len(FEATURES) == 89
     assert len({item["id"] for item in FEATURES}) == 89
     assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 22
-    assert sum(item["status"] == "planned" for item in FEATURES) == 56
+    assert sum(item["status"] == "partial" for item in FEATURES) == 25
+    assert sum(item["status"] == "planned" for item in FEATURES) == 53
     assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
     lifecycle = next(item for item in FEATURES if item["id"] == "local-model-lifecycle")
     assert lifecycle["status"] == "partial"
@@ -42,6 +42,9 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     weather = next(item for item in status["features"] if item["id"] == "weather-report")
     assert weather["status"] == "ready"
     assert status["pilot"]["active"] is False
+    assert status["pilot"]["state"] == "partial"
+    assert status["pilot"]["input_execution"] == "disabled"
+    assert status["pilot"]["emergency_stop"]["global_input_hooks_installed"] is False
     assert status["voice"]["native_available"] is False
     browser_voice = next(item for item in status["features"] if item["id"] == "browser-voice")
     assert browser_voice["status"] == "partial"

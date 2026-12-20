@@ -42,6 +42,7 @@ from .config import (
 from .data_lifecycle import DataLifecycle
 from .database import Database, utc_now
 from .desktop.inventory import network_inventory
+from .desktop.pilot import PilotError
 from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
@@ -213,6 +214,17 @@ class DesktopTogglePayload(BaseModel):
     confirmation: str | None = Field(default=None, max_length=64)
 
 
+class PilotInspectPayload(BaseModel):
+    handle: str = Field(min_length=1, max_length=20)
+    title: str = Field(min_length=1, max_length=160)
+    include_text: bool = False
+
+
+class PilotPlanPayload(BaseModel):
+    snapshot_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    plan: str = Field(min_length=1, max_length=4000)
+
+
 class AppLaunchPayload(BaseModel):
     alias: str = Field(min_length=1, max_length=40)
 
@@ -336,6 +348,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        desktop.pilot.revoke()
         reminder_task.cancel()
         with suppress(asyncio.CancelledError):
             await reminder_task
@@ -1396,6 +1409,60 @@ def require_desktop_feature(feature_id: str, native_shell: bool) -> None:
         raise HTTPException(status_code=403, detail=f"Enable '{feature_id}' in Desktop before using it.")
 
 
+def require_pilot_generation(request: Request) -> int:
+    try:
+        return desktop.pilot_generation(native_requested(request))
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/windows")
+async def pilot_windows(request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(desktop.pilot.list_windows, generation)
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/inspect")
+async def pilot_inspect(payload: PilotInspectPayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot.inspect_window,
+            handle=payload.handle,
+            title=payload.title,
+            include_text=payload.include_text,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/plan")
+async def pilot_plan(payload: PilotPlanPayload, request: Request) -> dict[str, Any]:
+    generation = require_pilot_generation(request)
+    try:
+        return await asyncio.to_thread(
+            desktop.pilot.plan,
+            snapshot_id=payload.snapshot_id,
+            plan_text=payload.plan,
+            generation=generation,
+        )
+    except PilotError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/desktop/pilot/stop")
+async def pilot_stop() -> dict[str, Any]:
+    # Stop remains available after opt-out and persists the opt-out so pending
+    # or future requests cannot continue without explicit reapproval.
+    return desktop.stop_pilot()
+
+
 @router.get("/desktop/system")
 async def desktop_system(request: Request, include_processes: bool = False) -> dict[str, Any]:
     native_shell = native_requested(request)
@@ -1595,6 +1662,7 @@ async def clear_local_data(payload: DataClearPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Stop writers only after confirmation; otherwise a cancelled run or tool
     # could recreate data immediately after the user confirmed its removal.
+    desktop.revoke_pilot()
     tasks = list(runtime.active_tasks.values())
     for task in tasks:
         task.cancel()

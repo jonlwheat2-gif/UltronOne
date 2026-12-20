@@ -280,6 +280,91 @@ export interface DesktopFeature {
   notes?: string
 }
 
+export interface PilotWindow {
+  handle: string
+  title: string
+}
+
+export interface PilotWindowList {
+  mode: 'read-only-exact-window'
+  windows: PilotWindow[]
+  window_count: number
+  truncated: boolean
+  read_error_count: number
+  warnings: string[]
+  note: string
+}
+
+export interface PilotElement {
+  id: number
+  name: string
+  type: string
+  sensitive: boolean
+}
+
+export interface PilotSnapshot {
+  snapshot_id: string
+  mode: 'read-only-uia-metadata'
+  window: PilotWindow
+  elements: PilotElement[]
+  element_count: number
+  text_included: boolean
+  text: string[]
+  visited_count: number
+  redaction_count: number
+  read_error_count: number
+  truncated: boolean
+  text_truncated: boolean
+  warnings: string[]
+  expires_in_seconds: number
+  note: string
+}
+
+export interface PilotPlanAction {
+  index: number
+  command: 'click' | 'type' | 'press' | 'wait' | 'done'
+  target: string
+  risk: 'standard' | 'confirmation' | 'blocked'
+  blocked: boolean
+  confirmation_required: boolean
+  detail: string
+}
+
+export interface PilotPlan {
+  snapshot_id: string
+  valid: boolean
+  review_state: 'invalid' | 'blocked' | 'confirmation_required' | 'reviewed_dry_run'
+  execution: 'not_available'
+  actions: PilotPlanAction[]
+  errors: string[]
+  blocked_count: number
+  confirmation_required: boolean
+  note: string
+}
+
+export interface PilotStatus {
+  state: 'partial'
+  native_shell: boolean
+  native_available: boolean
+  inspection_enabled: boolean
+  active: false
+  input_execution: 'disabled'
+  snapshot_count: number
+  generation: number
+  emergency_stop: {
+    stopped: boolean
+    reason: string
+    double_escape_window_seconds: number
+    movement_threshold_pixels: number
+    idle_timeout_seconds: number
+    global_input_hooks_installed: false
+    explicit_stop: 'available'
+    double_escape: string
+    physical_mouse: string
+  }
+  note: string
+}
+
 export interface DesktopStatus {
   platform: string
   native_shell: boolean
@@ -287,7 +372,7 @@ export interface DesktopStatus {
   features: DesktopFeature[]
   counts: { ready: number; partial: number; planned: number; enabled: number; total: number }
   voice: Record<string, any>
-  pilot: Record<string, any>
+  pilot: PilotStatus
 }
 
 export interface Reminder {

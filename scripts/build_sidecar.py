@@ -142,6 +142,14 @@ def main() -> None:
             "tzdata",
             str(ROOT / "runtime_entry.py"),
         ]
+        if os.name == "nt":
+            # requirements-desktop.txt installs this Windows-only dependency.
+            # Bundle it so the packaged opt-in can load UIA without asking a
+            # user to install Python packages into a one-file executable.
+            command[-1:-1] = [
+                "--collect-all", "uiautomation",
+                "--collect-all", "comtypes",
+            ]
         print("Building the self-contained Python sidecar…", flush=True)
         subprocess.run(command, cwd=ROOT, check=True)
         built = dist / name
