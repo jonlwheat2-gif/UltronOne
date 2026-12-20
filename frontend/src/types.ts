@@ -56,6 +56,32 @@ export interface ModelCapability {
   capability_source: 'endpoint' | 'unknown'
 }
 
+export type LocalModelRuntime = 'ollama' | 'lmstudio'
+
+export interface LocalModelInfo extends ModelCapability {
+  size_bytes: number | null
+  size_vram_bytes: number | null
+  modified_at: string | null
+  expires_at: string | null
+  digest: string | null
+  parameter_size: string | null
+  quantization_level: string | null
+  family: string | null
+  running: boolean | null
+}
+
+export interface LocalModelInventory {
+  runtime: LocalModelRuntime
+  scope: 'ollama_installed_and_running' | 'openai_compatible_catalog'
+  running_state: 'reported' | 'unavailable' | 'not_reported'
+  models: LocalModelInfo[]
+  model_count: number
+  running_count: number | null
+  truncated: boolean
+  warnings: string[]
+  note: string
+}
+
 export interface ProviderRouting {
   order: string[]
   local_only: Record<string, boolean>
