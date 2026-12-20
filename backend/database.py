@@ -352,7 +352,14 @@ class Database:
         detail: str = "",
         run_id: str | None = None,
         session_id: str | None = None,
+        retention_limit: int | None = None,
     ) -> dict[str, Any]:
+        if retention_limit is not None and (
+            isinstance(retention_limit, bool)
+            or not isinstance(retention_limit, int)
+            or retention_limit < 1
+        ):
+            raise ValueError("Event retention_limit must be a positive integer.")
         event_id = None
         created_at = utc_now()
         with self.transaction() as conn:
@@ -362,6 +369,13 @@ class Database:
                 (run_id, session_id, type, title, detail[:4000], created_at),
             )
             event_id = cur.lastrowid
+            if retention_limit is not None:
+                conn.execute(
+                    "DELETE FROM events WHERE type = ? AND id NOT IN ("
+                    "SELECT id FROM events WHERE type = ? ORDER BY id DESC LIMIT ?"
+                    ")",
+                    (type, type, retention_limit),
+                )
         return {
             "id": event_id,
             "run_id": run_id,

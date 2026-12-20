@@ -37,10 +37,58 @@ export interface Provider {
   key_hint: string
   has_key: boolean
   allow_private_network: boolean
+  local_only: boolean
   enabled: boolean
   active: boolean
   created_at: string
   demo?: boolean
+}
+
+export interface ModelCapability {
+  id: string
+  context_length: number | null
+  capabilities: {
+    tools: boolean | null
+    vision: boolean | null
+    streaming: boolean | null
+    structured_output: boolean | null
+  }
+  capability_source: 'endpoint' | 'unknown'
+}
+
+export interface ProviderRouting {
+  order: string[]
+  local_only: Record<string, boolean>
+  failover_enabled: boolean
+  providers: Provider[]
+  note: string
+}
+
+export interface ProviderUsageSummary {
+  providers: Array<{
+    provider_id: string
+    provider_name: string
+    model: string
+    configured: boolean
+    local_only: boolean
+    last_call_local_only: boolean
+    calls: number
+    successful: number
+    errors: number
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+    average_latency_ms: number
+    fallback_attempts: number
+    fallback_successes: number
+    last_used_at: string
+    models: string[]
+    error_kinds: string[]
+  }>
+  event_limit: number
+  limit_reached: boolean
+  cost: 'not_inferred'
+  note: string
 }
 
 export interface MemoryItem {

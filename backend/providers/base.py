@@ -6,7 +6,13 @@ from typing import Any
 
 import httpx
 
-from ..network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url, validate_url_syntax
+from ..network import (
+    NetworkPolicyError,
+    PinnedHTTPTransport,
+    validate_local_only_target,
+    validate_outbound_url,
+    validate_url_syntax,
+)
 
 
 class ProviderError(RuntimeError):
@@ -22,6 +28,7 @@ class ProviderConfig:
     model: str
     api_key: str = ""
     allow_private_network: bool = False
+    local_only: bool = False
 
     def validate(self) -> None:
         try:
@@ -92,6 +99,8 @@ class ProviderAdapter(ABC):
                     self.config.base_url,
                     allow_private=self.config.allow_private_network,
                 )
+                if self.config.local_only:
+                    validate_local_only_target(target)
                 request_transport = PinnedHTTPTransport(target)
             except NetworkPolicyError as exc:
                 raise ProviderError(str(exc)) from exc

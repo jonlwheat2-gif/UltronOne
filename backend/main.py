@@ -31,6 +31,7 @@ from . import __version__
 from .agent import AgentRuntime
 from .config import (
     API_DOCS,
+    DEFAULT_SETTINGS,
     API_TOKEN,
     ALLOWED_HOSTS,
     CORS_ALLOWLIST,
@@ -48,8 +49,11 @@ from .desktop.weather import forecast
 from .evolution import ProposalStore, validate_proposal
 from .memory import MemoryStore, MemorySuppressedError, document_revision, memory_content_hash
 from .memory_curation import MemoryCurator
-from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
+from .network import NetworkPolicyError, PinnedHTTPTransport, validate_local_only_target, validate_outbound_url
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
+from .providers import policy as provider_policy
+from .providers.capabilities import normalize_model_details
+from .providers.telemetry import ProviderTelemetry
 from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
 from .security import CredentialVault
 from .tools import ToolRegistry
@@ -84,6 +88,8 @@ class ProviderPayload(BaseModel):
     model: str = Field(min_length=1, max_length=300)
     api_key: str | None = Field(default=None, max_length=20_000)
     allow_private_network: bool = False
+    # Omission preserves an existing restriction on update; create/test default off.
+    local_only: bool | None = None
     make_active: bool = False
 
     @field_validator("kind")
@@ -93,6 +99,23 @@ class ProviderPayload(BaseModel):
         if value not in PROVIDER_KINDS:
             raise ValueError(f"Provider type must be one of: {', '.join(sorted(PROVIDER_KINDS))}")
         return value
+
+
+class ProviderRoutingPayload(BaseModel):
+    order: list[str] | None = Field(default=None, max_length=100)
+    local_only: dict[str, Any] | None = None
+
+
+class ProviderUsageClearPayload(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
+class ProviderDiagnosticPayload(ProviderPayload):
+    provider_id: str | None = Field(default=None, max_length=100)
+
+
+class ProviderRoutingResetPayload(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=32)
 
 
 class MemoryPayload(BaseModel):
@@ -430,12 +453,48 @@ def provider_config(payload: ProviderPayload, provider_id: str, api_key: str = "
         model=payload.model.strip(),
         api_key=api_key,
         allow_private_network=payload.allow_private_network,
+        local_only=bool(payload.local_only),
     )
     config.validate()
     return config
 
 
+def public_provider_row(row: Any, active_id: str, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    current = settings if settings is not None else db.get_settings()
+    return public_provider(
+        row,
+        active_id,
+        local_only=provider_policy.local_only(current, row["id"]),
+    )
+
+
+def set_settings_in_transaction(conn: Any, values: dict[str, Any]) -> None:
+    unknown = set(values) - set(DEFAULT_SETTINGS)
+    if unknown:
+        raise ValueError(f"Unknown settings: {', '.join(sorted(unknown))}")
+    for key, value in values.items():
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value)),
+        )
+
+
+def diagnostic_provider_config(payload: ProviderDiagnosticPayload) -> ProviderConfig:
+    """Unsaved diagnostics may tighten, but never loosen, a saved provider policy."""
+    api_key = (payload.api_key or "").strip()
+    config = provider_config(payload, payload.provider_id or "diagnostic", api_key)
+    if payload.provider_id:
+        row = db.query_one("SELECT id FROM providers WHERE id = ?", (payload.provider_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="Provider not found for diagnostic policy.")
+        saved = provider_policy.local_only(db.get_settings(), payload.provider_id)
+        config.local_only = config.local_only or saved
+    return config
+
+
 async def test_provider_config(config: ProviderConfig) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         adapter = adapter_for(config)
         response = await adapter.complete(
@@ -452,12 +511,23 @@ async def test_provider_config(config: ProviderConfig) -> dict[str, Any]:
             "model": config.model,
             "content": response.content[:1000],
             "usage": response.usage,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "tested_at": utc_now(),
+            "local_only": config.local_only,
         }
     except ProviderError as exc:
         message = str(exc)
         if config.api_key:
             message = message.replace(config.api_key, "••••")
-        return {"ok": False, "provider": config.name, "model": config.model, "error": message}
+        return {
+            "ok": False,
+            "provider": config.name,
+            "model": config.model,
+            "error": message,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "tested_at": utc_now(),
+            "local_only": config.local_only,
+        }
 
 
 @router.get("/health")
@@ -477,10 +547,27 @@ async def health() -> dict[str, Any]:
 
 @router.get("/providers")
 async def list_providers() -> dict[str, Any]:
-    active_id = str(db.get_settings().get("active_provider") or "demo")
+    settings = db.get_settings()
+    active_id = str(settings.get("active_provider") or "demo")
     rows = db.query("SELECT * FROM providers ORDER BY created_at")
-    items = [demo_provider(active_id == "demo")] + [public_provider(row, active_id) for row in rows]
+    items = [demo_provider(active_id == "demo")] + [public_provider_row(row, active_id, settings) for row in rows]
     return {"providers": items, "active_id": active_id}
+
+
+@router.get("/providers/usage")
+async def get_provider_usage() -> dict[str, Any]:
+    return runtime.telemetry.summary()
+
+
+@router.post("/providers/usage/clear")
+async def clear_provider_usage(payload: ProviderUsageClearPayload) -> dict[str, Any]:
+    if payload.confirmation != "CLEAR USAGE":
+        raise HTTPException(status_code=400, detail="Type CLEAR USAGE exactly to confirm telemetry removal.")
+    if any(not task.done() for task in runtime.active_tasks.values()):
+        raise HTTPException(status_code=409, detail="Stop active runs before clearing provider usage history.")
+    removed = runtime.telemetry.clear()
+    await manager.broadcast({"type": "providers_changed"})
+    return {"removed": removed, "scope": "provider_telemetry"}
 
 
 @router.post("/providers", status_code=201)
@@ -490,30 +577,108 @@ async def create_provider(payload: ProviderPayload) -> dict[str, Any]:
     config = provider_config(payload, provider_id, api_key)
     now = utc_now()
     try:
-        db.execute(
-            "INSERT INTO providers(id, name, kind, base_url, model, encrypted_key, allow_private_network, key_hint, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                provider_id,
-                config.name,
-                config.kind,
-                config.base_url,
-                config.model,
-                vault.encrypt(api_key) if api_key else None,
-                int(config.allow_private_network),
-                vault.hint(api_key) if api_key else "",
-                now,
-                now,
+        settings = db.get_settings()
+        updates: dict[str, Any] = {
+            provider_policy.POLICIES_SETTING: provider_policy.with_local_only(
+                settings, provider_id, config.local_only
             ),
-        )
+        }
+        if payload.make_active:
+            updates["active_provider"] = provider_id
+        encrypted = vault.encrypt(api_key) if api_key else None
+        hint = vault.hint(api_key) if api_key else ""
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO providers(id, name, kind, base_url, model, encrypted_key, allow_private_network, key_hint, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    provider_id, config.name, config.kind, config.base_url, config.model,
+                    encrypted, int(config.allow_private_network), hint, now, now,
+                ),
+            )
+            set_settings_in_transaction(conn, updates)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if payload.make_active:
-        db.set_settings({"active_provider": provider_id})
     row = db.query_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
     assert row is not None
     db.add_event("provider_created", f"Provider added · {config.name}", config.model)
-    return {"provider": public_provider(row, str(db.get_settings().get("active_provider")))}
+    return {"provider": public_provider_row(row, str(db.get_settings().get("active_provider")))}
+
+
+def routing_snapshot() -> dict[str, Any]:
+    settings = db.get_settings()
+    rows = provider_policy.ordered_rows(
+        db.query("SELECT * FROM providers WHERE enabled = 1 ORDER BY created_at"),
+        settings,
+    )
+    active_id = str(settings.get("active_provider") or "demo")
+    return {
+        "order": [row["id"] for row in rows],
+        "local_only": {row["id"]: provider_policy.local_only(settings, row["id"]) for row in rows},
+        "failover_enabled": bool(settings.get("provider_failover")),
+        "providers": [public_provider_row(row, active_id, settings) for row in rows],
+        "note": "Failover is opt-in, follows this order, and runs only before tools. Manual provider selection never fails over. Local-only primaries can use only local-only backups.",
+    }
+
+
+@router.get("/providers/routing")
+async def get_provider_routing() -> dict[str, Any]:
+    return routing_snapshot()
+
+
+@router.put("/providers/routing")
+async def update_provider_routing(payload: ProviderRoutingPayload) -> dict[str, Any]:
+    if payload.order is None and payload.local_only is None:
+        raise HTTPException(status_code=400, detail="Provide a route order or local-only policy update.")
+    settings = db.get_settings()
+    raw_policies = settings.get(provider_policy.POLICIES_SETTING)
+    raw_order = settings.get(provider_policy.ORDER_SETTING)
+    if (
+        not isinstance(raw_policies, dict)
+        or not isinstance(raw_order, list)
+        or any(not isinstance(item, str) for item in raw_order)
+        or len(set(raw_order)) != len(raw_order)
+    ):
+        raise HTTPException(status_code=400, detail="Stored routing policy is invalid; use the confirmed routing reset before editing it.")
+    rows = db.query("SELECT id FROM providers WHERE enabled = 1")
+    known = {row["id"] for row in rows}
+    order = raw_order
+    policies = dict(raw_policies)
+    if payload.order is not None:
+        if any(not isinstance(item, str) for item in payload.order):
+            raise HTTPException(status_code=400, detail="Route order entries must be provider IDs.")
+        if len(set(payload.order)) != len(payload.order) or not set(payload.order) <= known:
+            raise HTTPException(status_code=400, detail="Route order contains duplicate or unknown providers.")
+        order = list(payload.order)
+    if payload.local_only is not None:
+        for provider_id, enabled in payload.local_only.items():
+            if provider_id not in known or type(enabled) is not bool:
+                raise HTTPException(status_code=400, detail="Local-only updates require known providers and boolean values.")
+            policies[provider_id] = {"local_only": enabled}
+    db.set_settings({
+        provider_policy.ORDER_SETTING: order,
+        provider_policy.POLICIES_SETTING: policies,
+    })
+    await manager.broadcast({"type": "providers_changed"})
+    return routing_snapshot()
+
+
+@router.post("/providers/routing/reset")
+async def reset_provider_routing(payload: ProviderRoutingResetPayload) -> dict[str, Any]:
+    if payload.confirmation != "RESET ROUTING":
+        raise HTTPException(status_code=400, detail="Type RESET ROUTING exactly to confirm a fail-closed routing reset.")
+    rows = db.query("SELECT id FROM providers")
+    updates = {
+        provider_policy.POLICIES_SETTING: {
+            row["id"]: {"local_only": True} for row in rows
+        },
+        provider_policy.ORDER_SETTING: [],
+        "provider_failover": False,
+    }
+    with db.transaction() as conn:
+        set_settings_in_transaction(conn, updates)
+    await manager.broadcast({"type": "providers_changed"})
+    return routing_snapshot()
 
 
 @router.put("/providers/{provider_id}")
@@ -526,16 +691,29 @@ async def update_provider(provider_id: str, payload: ProviderPayload) -> dict[st
     config = provider_config(payload, provider_id, api_key)
     encrypted = vault.encrypt(new_key) if new_key else existing["encrypted_key"]
     hint = vault.hint(new_key) if new_key else existing["key_hint"]
-    db.execute(
-        "UPDATE providers SET name = ?, kind = ?, base_url = ?, model = ?, encrypted_key = ?, allow_private_network = ?, key_hint = ?, updated_at = ? "
-        "WHERE id = ?",
-        (config.name, config.kind, config.base_url, config.model, encrypted, int(config.allow_private_network), hint, utc_now(), provider_id),
-    )
-    if payload.make_active:
-        db.set_settings({"active_provider": provider_id})
+    settings = db.get_settings()
+    saved_local_only = provider_policy.local_only(settings, provider_id)
+    requested_local_only = saved_local_only if payload.local_only is None else payload.local_only
+    try:
+        updates: dict[str, Any] = {
+            provider_policy.POLICIES_SETTING: provider_policy.with_local_only(
+                settings, provider_id, requested_local_only
+            ),
+        }
+        if payload.make_active:
+            updates["active_provider"] = provider_id
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE providers SET name = ?, kind = ?, base_url = ?, model = ?, encrypted_key = ?, allow_private_network = ?, key_hint = ?, updated_at = ? "
+                "WHERE id = ?",
+                (config.name, config.kind, config.base_url, config.model, encrypted, int(config.allow_private_network), hint, utc_now(), provider_id),
+            )
+            set_settings_in_transaction(conn, updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = db.query_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
     assert row is not None
-    return {"provider": public_provider(row, str(db.get_settings().get("active_provider")))}
+    return {"provider": public_provider_row(row, str(db.get_settings().get("active_provider")))}
 
 
 @router.post("/providers/{provider_id}/activate")
@@ -556,11 +734,19 @@ async def delete_provider(provider_id: str) -> dict[str, Any]:
     row = db.query_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not row:
         raise HTTPException(status_code=404, detail="Provider not found.")
-    db.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
-    if db.get_settings().get("active_provider") == provider_id:
-        db.set_settings({"active_provider": "demo"})
+    settings = db.get_settings()
+    try:
+        updates = provider_policy.without_provider(settings, provider_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if settings.get("active_provider") == provider_id:
+        updates["active_provider"] = "demo"
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
+        removed_telemetry = ProviderTelemetry.remove_provider(conn, provider_id)
+        set_settings_in_transaction(conn, updates)
     await manager.broadcast({"type": "providers_changed"})
-    return {"deleted": True, "id": provider_id}
+    return {"deleted": True, "id": provider_id, "provider_telemetry_removed": removed_telemetry}
 
 
 @router.post("/providers/{provider_id}/test")
@@ -568,26 +754,35 @@ async def test_saved_provider(provider_id: str) -> dict[str, Any]:
     row = db.query_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
     if not row:
         raise HTTPException(status_code=404, detail="Provider not found.")
-    return await test_provider_config(config_from_row(row, vault))
+    settings = db.get_settings()
+    return await test_provider_config(config_from_row(
+        row,
+        vault,
+        local_only=provider_policy.local_only(settings, provider_id),
+    ))
 
 
 @router.post("/providers/test")
-async def test_unsaved_provider(payload: ProviderPayload) -> dict[str, Any]:
-    config = provider_config(payload, "test", (payload.api_key or "").strip())
-    return await test_provider_config(config)
+async def test_unsaved_provider(payload: ProviderDiagnosticPayload) -> dict[str, Any]:
+    return await test_provider_config(diagnostic_provider_config(payload))
 
 
 @router.post("/providers/models")
-async def discover_provider_models(payload: ProviderPayload) -> dict[str, Any]:
+async def discover_provider_models(payload: ProviderDiagnosticPayload) -> dict[str, Any]:
     """Discover model IDs from OpenAI-compatible endpoints without saving credentials."""
     if payload.kind not in {"openai", "openai_compatible", "ollama"}:
         raise HTTPException(status_code=400, detail="Model discovery is available for OpenAI-compatible endpoints.")
-    config = provider_config(payload, "discovery", (payload.api_key or "").strip())
+    config = diagnostic_provider_config(payload)
     base_url = config.base_url
     try:
         target = await validate_outbound_url(base_url, allow_private=config.allow_private_network)
     except NetworkPolicyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if config.local_only:
+        try:
+            validate_local_only_target(target)
+        except NetworkPolicyError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
     headers = {"Accept": "application/json"}
     if config.api_key:
         headers["Authorization"] = f"Bearer {config.api_key}"
@@ -605,11 +800,11 @@ async def discover_provider_models(payload: ProviderPayload) -> dict[str, Any]:
         raise HTTPException(status_code=504, detail="Model discovery timed out.") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Could not load models: {exc}") from exc
-    entries = body.get("data", body.get("models", [])) if isinstance(body, dict) else []
-    models = sorted({str(item.get("id") or item.get("name") or "").strip() for item in entries if isinstance(item, dict)} - {""})
+    details, truncated = normalize_model_details(body)
+    models = [item["id"] for item in details]
     if not models:
         raise HTTPException(status_code=502, detail="The endpoint responded, but did not return any model IDs.")
-    return {"models": models}
+    return {"models": models, "model_details": details, "truncated": truncated}
 
 
 @router.get("/sessions")
@@ -1419,12 +1614,19 @@ async def export_data() -> dict[str, Any]:
         "memory_suppressions": memory.list_suppressions(500),
         "memory_curation": curator.list(200),
         "proposals": proposals.list(),
-        "settings": db.get_settings(),
+        "settings": {
+            key: value for key, value in db.get_settings().items()
+            if key not in provider_policy.ROUTING_SETTINGS
+        },
         "providers": [
-            {key: value for key, value in public_provider(row, "").items() if key != "active"}
+            {
+                key: value
+                for key, value in public_provider_row(row, "").items()
+                if key not in {"active", "local_only"}
+            }
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys, the credential encryption key, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
+        "note": "Provider API keys, the credential encryption key, local routing/failover policy, and graph edges are intentionally excluded. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
     }
 
 

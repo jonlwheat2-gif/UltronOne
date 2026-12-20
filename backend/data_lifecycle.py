@@ -111,11 +111,21 @@ class DataLifecycle:
             elif scope == "providers":
                 removed["providers"] = conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
                 conn.execute("DELETE FROM providers")
-                conn.execute(
-                    "INSERT INTO settings(key, value) VALUES ('active_provider', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (json.dumps("demo"),),
-                )
+                removed["provider_telemetry"] = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE type = 'provider_telemetry'"
+                ).fetchone()[0]
+                conn.execute("DELETE FROM events WHERE type = 'provider_telemetry'")
+                for key, value in (
+                    ("active_provider", "demo"),
+                    ("provider_failover", False),
+                    ("provider_policies", {}),
+                    ("provider_route_order", []),
+                ):
+                    conn.execute(
+                        "INSERT INTO settings(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, json.dumps(value)),
+                    )
             else:
                 raise ValueError("Unknown clear scope.")
         return {"scope": scope, "removed": removed}
