@@ -55,6 +55,9 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "voice_reply_rate": 1.0,
     "voice_reply_pitch": 1.0,
     "provider_failover": False,
+    # Automatic preserves the original agent loop. Plan-first is an explicit
+    # local automation choice and is never enabled by an imported file.
+    "tool_approval_mode": "automatic",
     # Local routing choices are settings data, not portable automation policy.
     "provider_policies": {},
     "provider_route_order": [],

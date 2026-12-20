@@ -1,5 +1,8 @@
 import type {
   ActivityEvent,
+  AgentPlan,
+  AgentPlanStatus,
+  AgentRunStatus,
   Capability,
   DesktopStatus,
   KnowledgeDocument,
@@ -71,6 +74,13 @@ export function prepareApi(): Promise<void> {
   return nativePreparation
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   await prepareApi()
   const token = getApiToken()
@@ -86,7 +96,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // Keep the status-based message when a proxy returns non-JSON.
     }
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    throw new ApiError(typeof detail === 'string' ? detail : JSON.stringify(detail), response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -103,7 +113,20 @@ export const api = {
   createSession: (title?: string) => request<{ session: Session }>('/sessions', json('POST', { title })),
   deleteSession: (id: string) => request<{ deleted: boolean }>(`/sessions/${id}`, json('DELETE')),
   messages: (sessionId: string) => request<{ session: Session; messages: Message[] }>(`/sessions/${sessionId}/messages`),
-  chat: (sessionId: string, content: string, providerId?: string) => request<any>('/chat', json('POST', { session_id: sessionId, content, provider_id: providerId })),
+  chat: (sessionId: string, content: string, providerId?: string, waitForCompletion = true) => request<any>('/chat', json('POST', {
+    session_id: sessionId,
+    content,
+    provider_id: providerId,
+    wait_for_completion: waitForCompletion,
+  })),
+  agentRun: (runId: string) => request<AgentRunStatus>(`/agent/runs/${encodeURIComponent(runId)}`),
+  cancelAgentRun: (runId: string) => request<{ run_id: string; cancelled: boolean }>(`/agent/runs/${encodeURIComponent(runId)}/cancel`, json('POST')),
+  agentPlans: (sessionId?: string, status: AgentPlanStatus = 'pending') => {
+    const query = new URLSearchParams({ status })
+    if (sessionId) query.set('session_id', sessionId)
+    return request<{ plans: AgentPlan[]; storage: 'process_local_expiring'; note: string }>(`/agent/plans?${query.toString()}`)
+  },
+  reviewAgentPlan: (planId: string, planDigest: string, approve: boolean) => request<{ plan: AgentPlan }>(`/agent/plans/${encodeURIComponent(planId)}/review`, json('POST', { plan_digest: planDigest, approve })),
   providers: () => request<{ providers: Provider[]; active_id: string }>('/providers'),
   createProvider: (payload: unknown) => request<{ provider: Provider }>('/providers', json('POST', payload)),
   updateProvider: (id: string, payload: unknown) => request<{ provider: Provider }>(`/providers/${id}`, json('PUT', payload)),

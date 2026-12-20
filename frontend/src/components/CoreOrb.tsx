@@ -12,6 +12,7 @@ type Particle = { lat: number; lon: number; radius: number; phase: number; speed
 const colors: Record<CoreState, [number, number, number]> = {
   idle: [255, 90, 73],
   thinking: [255, 90, 73],
+  awaiting_approval: [255, 184, 107],
   acting: [255, 184, 107],
   responding: [103, 232, 249],
 }

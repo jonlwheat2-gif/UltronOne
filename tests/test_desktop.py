@@ -16,12 +16,15 @@ from backend.desktop.weather import forecast
 
 
 def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert len(FEATURES) == 89
-    assert len({item["id"] for item in FEATURES}) == 89
+    assert len(FEATURES) == 90
+    assert len({item["id"] for item in FEATURES}) == 90
     assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 25
+    assert sum(item["status"] == "partial" for item in FEATURES) == 26
     assert sum(item["status"] == "planned" for item in FEATURES) == 53
     assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
+    approvals = next(item for item in FEATURES if item["id"] == "agent-approvals")
+    assert approvals["status"] == "partial"
+    assert approvals["approval_required"] is True
     lifecycle = next(item for item in FEATURES if item["id"] == "local-model-lifecycle")
     assert lifecycle["status"] == "partial"
     assert lifecycle["approval_required"] is True

@@ -136,6 +136,7 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
     { key: 'voice_push_to_talk' as const, icon: Mic, title: 'Hold-to-talk dictation', text: 'Hold the microphone button, Space, or Enter while it is focused. Off means click to start and click again to stop. Dictation never sends automatically.' },
     { key: 'provider_failover' as const, icon: ShieldCheck, title: 'Provider failover', text: 'If the active provider fails before any tools run, retry this request with another saved provider. This shares the request with that provider; manually selected chat providers never fail over.' },
   ]
+  const planFirst = form.tool_approval_mode === 'plan_first'
 
   return (
     <div className="standard-page page-enter">
@@ -174,6 +175,12 @@ export default function SettingsPage({ settings, onSave, onImported, notify }: S
           <section className="panel settings-section">
             <div className="panel-heading"><div><div className="eyebrow">RUNTIME BOUNDARIES</div><h3>Permission controls</h3></div><ShieldCheck size={19} /></div>
             <div className="settings-toggles">{toggles.map(({ key, icon: Icon, title, text }) => <label key={key} className="settings-toggle"><div className="settings-toggle__icon"><Icon size={17} /></div><div><strong>{title}</strong><p>{text}</p></div><input type="checkbox" checked={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.checked })} /><span className="toggle-track"><i /></span></label>)}</div>
+            <label className="settings-toggle settings-toggle--plan">
+              <div className="settings-toggle__icon"><ShieldCheck size={17} /></div>
+              <div><strong>Plan-first tool approval</strong><p>Hold every model-proposed tool batch for exact argument review. Automatic mode preserves the original loop. Direct demo commands stay user-initiated, and Pilot always keeps its separate desktop approvals. Pending plans expire after five minutes and never survive restart.</p></div>
+              <input type="checkbox" checked={planFirst} onChange={(event) => setForm({ ...form, tool_approval_mode: event.target.checked ? 'plan_first' : 'automatic' })} />
+              <span className="toggle-track"><i /></span>
+            </label>
             <div className="form-row retention-fields">
               <label className="field"><span>Conversation retention <em>Days; 0 keeps indefinitely</em></span><input type="number" min={0} max={3650} value={form.session_retention_days} onChange={(event) => setForm({ ...form, session_retention_days: Number(event.target.value) })} /></label>
               <label className="field"><span>Memory retention <em>Days since last retrieval; 0 keeps indefinitely</em></span><input type="number" min={0} max={3650} value={form.memory_retention_days} onChange={(event) => setForm({ ...form, memory_retention_days: Number(event.target.value) })} /></label>
