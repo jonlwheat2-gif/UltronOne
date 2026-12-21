@@ -65,7 +65,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(windows::handle_close)
-        .on_exit(|app| runtime::stop_from_app(app))
-        .run(tauri::generate_context!())
-        .expect("error while running ULTRON ONE");
+        .build(tauri::generate_context!())
+        .expect("error while building ULTRON ONE")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                runtime::stop_from_app(app);
+            }
+        });
 }
