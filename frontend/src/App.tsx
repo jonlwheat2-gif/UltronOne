@@ -6,6 +6,7 @@ import {
   Bot,
   Brain,
   CheckCircle2,
+  History,
   KeyRound,
   Menu,
   MessageSquare,
@@ -20,7 +21,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { api, getApiToken, prepareApi, webSocketUrl } from './api'
+import { ApiError, api, getApiToken, prepareApi, webSocketUrl } from './api'
 import { pollAgentRunUntilTerminal, terminalAgentRun } from './agentRunPolling'
 import CoreOrb from './components/CoreOrb'
 import DueReminderTray from './components/DueReminderTray'
@@ -33,6 +34,7 @@ import EvolutionPage from './pages/EvolutionPage'
 import HudPage from './pages/HudPage'
 import MemoryPage from './pages/MemoryPage'
 import ProvidersPage from './pages/ProvidersPage'
+import RunsPage from './pages/RunsPage'
 import SettingsPage from './pages/SettingsPage'
 import type {
   ActivityEvent,
@@ -70,6 +72,7 @@ const emptyStats: Stats = {
 
 const navigation: Array<{ id: Page; label: string; icon: typeof MessageSquare; hint: string }> = [
   { id: 'chat', label: 'Command', icon: MessageSquare, hint: 'Agent channel' },
+  { id: 'runs', label: 'Run history', icon: History, hint: 'Local journals' },
   { id: 'desktop', label: 'Desktop', icon: Monitor, hint: 'Native modules' },
   { id: 'memory', label: 'Memory', icon: Brain, hint: 'Cerebro graph' },
   { id: 'evolution', label: 'Evolution', icon: Sparkles, hint: 'Review gate' },
@@ -78,6 +81,7 @@ const navigation: Array<{ id: Page; label: string; icon: typeof MessageSquare; h
 
 const pageTitles: Record<Page, { eyebrow: string; title: string }> = {
   chat: { eyebrow: 'AGENT RUNTIME', title: 'Command center' },
+  runs: { eyebrow: 'DURABLE LOCAL HISTORY', title: 'Run inspector' },
   desktop: { eyebrow: 'NATIVE MODULES', title: 'Windows desktop' },
   memory: { eyebrow: 'LOCAL KNOWLEDGE', title: 'Cerebro memory' },
   evolution: { eyebrow: 'SUPERVISED LEARNING', title: 'Evolution gate' },
@@ -617,6 +621,11 @@ export default function App() {
         break
       case 'error':
         notify(event.error || 'Runtime error.', 'error')
+        if (event.session_id && event.session_id === activeSessionRef.current) {
+          // A conflict never replaces the original run. Reconcile away any
+          // optimistic temporary message and recover its exact pending plan.
+          void loadMessages(event.session_id)
+        }
         break
       default:
         break
@@ -669,6 +678,10 @@ export default function App() {
   const sendMessage = useCallback(async (content: string) => {
     const sessionId = activeSessionRef.current
     if (!sessionId) { notify('Create or select a conversation first.', 'error'); return }
+    if (activeRunRef.current) {
+      notify('This conversation already has an active run. Wait for it to finish or cancel it first.', 'error')
+      return
+    }
     const temporary: Message = {
       id: `temp-${Date.now()}`, session_id: sessionId, role: 'user', content,
       metadata: { pending: true }, created_at: new Date().toISOString(),
@@ -696,7 +709,8 @@ export default function App() {
       await loadMessages(sessionId)
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Message failed.', 'error')
-      if (!runId || activeRunRef.current === runId) {
+      const conflict = error instanceof ApiError && error.status === 409
+      if (!conflict && (!runId || activeRunRef.current === runId)) {
         activeRunRef.current = null
         setActiveRun(null)
         setPendingPlan(null)
@@ -835,6 +849,7 @@ export default function App() {
         <div className={`content-shell ${page === 'chat' ? 'content-shell--chat' : ''}`}>
           <main className={`main-panel ${page === 'chat' ? 'main-panel--chat' : ''}`}>
             {page === 'chat' && <ChatPage session={activeSession} messages={messages} running={running} streaming={streaming} coreState={coreState} connection={connection} provider={activeProvider} settings={settings} plan={pendingPlan} planBusy={planBusy} onReviewPlan={reviewPlan} prefill={prefill} onPrefillConsumed={consumePrefill} onSend={sendMessage} onCancel={cancelRun} onToggleVoice={toggleVoice} onNavigateToProviders={() => navigate('providers')} />}
+            {page === 'runs' && <RunsPage dataVersion={dataVersion} activeRun={activeRun} notify={notify} />}
             {page === 'desktop' && <DesktopPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'memory' && <MemoryPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'evolution' && <EvolutionPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} onPrefillChat={prefillChat} />}

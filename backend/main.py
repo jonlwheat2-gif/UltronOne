@@ -28,7 +28,7 @@ from pptx import Presentation
 from pypdf import PdfReader, apply_configuration
 
 from . import __version__
-from .agent import AgentRuntime
+from .agent import AgentRuntime, RunConflictError
 from .agent_approvals import PlanConflictError, PlanDigestMismatchError, PlanNotFoundError
 from .config import (
     API_DOCS,
@@ -995,13 +995,32 @@ async def chat(payload: ChatPayload) -> dict[str, Any]:
     async def collect(event: dict[str, Any]) -> None:
         events.append(event)
 
-    run_id = runtime.start(payload.session_id, payload.content, collect, payload.provider_id)
+    try:
+        run_id = runtime.start(payload.session_id, payload.content, collect, payload.provider_id)
+    except RunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not payload.wait_for_completion:
         return {"run_id": run_id, "status": "accepted"}
     task = runtime.active_tasks.get(run_id)
     if task:
         return await task
     return {"run_id": run_id, "status": "unknown"}
+
+
+@router.get("/agent/runs")
+async def list_agent_runs(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=10_000),
+) -> dict[str, Any]:
+    return runtime.run_history_list(limit=limit, offset=offset)
+
+
+@router.get("/agent/runs/{run_id}/history")
+async def get_agent_run_history(run_id: str) -> dict[str, Any]:
+    detail = runtime.run_history_detail(run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Agent run not found.")
+    return detail
 
 
 @router.get("/agent/runs/{run_id}")
@@ -1546,7 +1565,12 @@ async def capabilities() -> dict[str, Any]:
 
 @router.get("/events")
 async def events(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
-    rows = db.query("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+    # Run-history journals have a separate metadata-only read model. Keep them
+    # out of the live/general activity feed rather than doubling every event.
+    rows = db.query(
+        "SELECT * FROM events WHERE type != 'run_journal' ORDER BY id DESC LIMIT ?",
+        (limit,),
+    )
     return {"events": [event_row(row) for row in rows]}
 
 
@@ -2238,17 +2262,31 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await manager.send(websocket, {"type": "error", "error": "Conversation not found."})
                 continue
             run_id = uuid.uuid4().hex
-            await manager.send(
-                websocket,
-                {"type": "run_accepted", "run_id": run_id, "session_id": session_id},
-            )
-            runtime.start(
-                session_id,
-                content,
-                emit,
-                provider_id=str(payload.get("provider_id") or "") or None,
-                run_id=run_id,
-            )
+
+            async def accepted(
+                accepted_run_id: str, accepted_session_id: str = session_id
+            ) -> None:
+                await manager.send(
+                    websocket,
+                    {"type": "run_accepted", "run_id": accepted_run_id, "session_id": accepted_session_id},
+                )
+
+            try:
+                runtime.start(
+                    session_id,
+                    content,
+                    emit,
+                    provider_id=str(payload.get("provider_id") or "") or None,
+                    run_id=run_id,
+                    on_accepted=accepted,
+                )
+            except RunConflictError as exc:
+                await manager.send(websocket, {
+                    "type": "error",
+                    "code": "run_conflict",
+                    "error": str(exc),
+                    "session_id": session_id,
+                })
     except (WebSocketDisconnect, TimeoutError, json.JSONDecodeError):
         pass
     except Exception:

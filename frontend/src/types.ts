@@ -1,4 +1,4 @@
-export type Page = 'chat' | 'desktop' | 'memory' | 'evolution' | 'providers' | 'settings'
+export type Page = 'chat' | 'runs' | 'desktop' | 'memory' | 'evolution' | 'providers' | 'settings'
 export type CoreState = 'idle' | 'thinking' | 'awaiting_approval' | 'acting' | 'responding'
 export type ConnectionState = 'connecting' | 'online' | 'offline'
 
@@ -42,11 +42,13 @@ export interface AgentPlan {
   decided_at: string | null
 }
 
+export type AgentRunState = 'running' | 'awaiting_approval' | 'completed' | 'cancelled' | 'failed'
+
 export interface AgentRunStatus {
   run: {
     id: string
     session_id: string
-    status: 'running' | 'awaiting_approval' | 'completed' | 'cancelled' | 'failed'
+    status: AgentRunState
     provider: string
     model: string
     error: string | null
@@ -55,6 +57,71 @@ export interface AgentRunStatus {
   }
   active: boolean
   plan: AgentPlan | null
+}
+
+export interface AgentRunHistorySummary {
+  id: string
+  session_id: string
+  status: AgentRunState | 'unknown'
+  provider: string
+  model: string
+  created_at: string
+  completed_at: string | null
+  active: boolean
+  journal_entries: number
+  error_kind: string | null
+}
+
+export interface AgentRunJournalEntry {
+  id: number
+  kind: string
+  title: string
+  created_at: string
+  data: {
+    status?: string
+    provider?: string
+    model?: string
+    call_count?: number
+    tool_names?: string[]
+    decision?: string
+    before_tools?: boolean
+    tool?: string
+    source?: string
+    reason?: string
+    error_kind?: string
+    authorization_resumed?: boolean
+  }
+}
+
+export interface AgentRunToolHistory {
+  name: string
+  started: number
+  completed: number
+  failed: number
+  in_progress: number
+  outcome_unknown: number
+}
+
+export interface AgentRunHistoryDetail {
+  run: AgentRunHistorySummary
+  journal: AgentRunJournalEntry[]
+  tools: AgentRunToolHistory[]
+  journal_available: boolean
+  journal_truncated: boolean
+  counts_complete: boolean
+  invalid_journal_entries: number
+  note: string
+}
+
+export interface AgentRunHistoryList {
+  runs: AgentRunHistorySummary[]
+  total: number
+  limit: number
+  offset: number
+  has_more: boolean
+  journal_limit: number
+  run_journal_limit: number
+  note: string
 }
 
 export interface Message {

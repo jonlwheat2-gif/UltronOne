@@ -32,11 +32,17 @@ from .providers import (
 from .providers import policy as provider_policy
 from .providers.base import ToolCall
 from .providers.telemetry import ProviderTelemetry
+from .run_history import RunHistoryStore
 from .security import CredentialVault
 from .tools import ToolContext, ToolError, ToolRegistry, serialize_tool_result
 
 logger = logging.getLogger(__name__)
 Emitter = Callable[[dict[str, Any]], Awaitable[None]]
+Acceptor = Callable[[str], Awaitable[None]]
+
+
+class RunConflictError(RuntimeError):
+    """A second external run cannot share a session's active execution slot."""
 
 
 async def null_emitter(event: dict[str, Any]) -> None:
@@ -66,7 +72,9 @@ class AgentRuntime:
         self.curator = curator
         self.approvals = approval_store or PlanApprovalStore()
         self.telemetry = ProviderTelemetry(db)
+        self.history = RunHistoryStore(db)
         self.active_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.active_sessions: dict[str, str] = {}
 
     def start(
         self,
@@ -75,14 +83,52 @@ class AgentRuntime:
         emit: Emitter,
         provider_id: str | None = None,
         run_id: str | None = None,
+        on_accepted: Acceptor | None = None,
     ) -> str:
+        """Atomically admit one external run per session in this process.
+
+        There is no await between the conflict check and task registration, so
+        HTTP and WebSocket requests cannot both reserve the same session slot.
+        Direct internal skill execution does not use this admission boundary.
+        """
         run_id = run_id or uuid.uuid4().hex
-        task = asyncio.create_task(
-            self.run(session_id, content, emit, provider_id=provider_id, run_id=run_id),
-            name=f"ultron-run-{run_id}",
-        )
+        existing_id = self.active_sessions.get(session_id)
+        existing = self.active_tasks.get(existing_id) if existing_id else None
+        if existing is not None and not existing.done():
+            raise RunConflictError(
+                f"Conversation already has active run {existing_id}. Wait for it to finish or cancel it first."
+            )
+        if existing_id:
+            self.active_sessions.pop(session_id, None)
+        if run_id in self.active_tasks and not self.active_tasks[run_id].done():
+            raise RunConflictError("That run ID is already active.")
+
+        async def execute() -> dict[str, Any]:
+            if on_accepted is not None:
+                try:
+                    # WebSocket acceptance is sent by the run task before any
+                    # run event, preserving the existing client event ordering.
+                    await on_accepted(run_id)
+                except Exception:
+                    logger.warning("Run %s was not started because acceptance notification failed", run_id)
+                    return {
+                        "run_id": run_id,
+                        "status": "failed",
+                        "error": "Run acceptance notification failed; no agent run was started.",
+                    }
+            return await self.run(session_id, content, emit, provider_id=provider_id, run_id=run_id)
+
+        task = asyncio.create_task(execute(), name=f"ultron-run-{run_id}")
         self.active_tasks[run_id] = task
-        task.add_done_callback(lambda _: self.active_tasks.pop(run_id, None))
+        self.active_sessions[session_id] = run_id
+
+        def cleanup(completed: asyncio.Task[Any]) -> None:
+            if self.active_tasks.get(run_id) is completed:
+                self.active_tasks.pop(run_id, None)
+            if self.active_sessions.get(session_id) == run_id and run_id not in self.active_tasks:
+                self.active_sessions.pop(session_id, None)
+
+        task.add_done_callback(cleanup)
         return run_id
 
     async def cancel(self, run_id: str) -> bool:
@@ -90,6 +136,11 @@ class AgentRuntime:
         task = self.active_tasks.get(run_id)
         if not task or task.done():
             return cancelled_plans > 0
+        row = self.db.query_one("SELECT session_id FROM runs WHERE id = ?", (run_id,))
+        if row:
+            self.history.record(
+                run_id, row["session_id"], "cancel_requested", source="user"
+            )
         task.cancel()
         return True
 
@@ -121,10 +172,20 @@ class AgentRuntime:
             "plan": self.approvals.latest_for_run(run_id),
         }
 
+    def run_history_list(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        active = {
+            run_id for run_id, task in self.active_tasks.items() if not task.done()
+        }
+        return self.history.list(limit=limit, offset=offset, active_run_ids=active)
+
+    def run_history_detail(self, run_id: str) -> dict[str, Any] | None:
+        task = self.active_tasks.get(run_id)
+        return self.history.detail(run_id, active=bool(task and not task.done()))
+
     def recover_startup_runs(self) -> int:
         """Fail closed on process-local work left by a previous runtime."""
         rows = self.db.query(
-            "SELECT id FROM runs WHERE status IN ('running', 'awaiting_approval')"
+            "SELECT id, session_id FROM runs WHERE status IN ('running', 'awaiting_approval')"
         )
         now = utc_now()
         message = (
@@ -135,6 +196,13 @@ class AgentRuntime:
             self.db.execute(
                 "UPDATE runs SET status = 'failed', completed_at = ?, error = ? WHERE id = ?",
                 (now, message, row["id"]),
+            )
+            self.history.record(
+                row["id"],
+                row["session_id"],
+                "runtime_restarted",
+                error_kind="restart",
+                authorization_resumed=False,
             )
         return len(rows)
 
@@ -161,6 +229,7 @@ class AgentRuntime:
             "INSERT INTO runs(id, session_id, status, created_at) VALUES (?, ?, 'running', ?)",
             (run_id, session_id, now),
         )
+        self.history.record(run_id, session_id, "run_started", status="running")
         user_message = self._store_message(session_id, "user", content)
         if session["title"] == "New conversation":
             title = content[:52] + ("…" if len(content) > 52 else "")
@@ -185,6 +254,13 @@ class AgentRuntime:
             self.db.execute(
                 "UPDATE runs SET provider = ?, model = ? WHERE id = ?",
                 (provider_info["name"], provider_info["model"], run_id),
+            )
+            self.history.record(
+                run_id,
+                session_id,
+                "provider_selected",
+                provider=provider_info["name"],
+                model=provider_info["model"],
             )
             await emit(
                 {
@@ -250,6 +326,7 @@ class AgentRuntime:
                 "UPDATE runs SET status = 'completed', completed_at = ? WHERE id = ?",
                 (utc_now(), run_id),
             )
+            self.history.record(run_id, session_id, "run_completed", status="completed")
             await emit({"type": "state", "state": "idle", "run_id": run_id, "session_id": session_id})
             await emit(
                 {
@@ -266,6 +343,9 @@ class AgentRuntime:
             self.db.execute(
                 "UPDATE runs SET status = 'cancelled', completed_at = ?, error = ? WHERE id = ?",
                 (utc_now(), message[:2000], run_id),
+            )
+            self.history.record(
+                run_id, session_id, "run_cancelled", reason=exc.decision
             )
             stopped = self._store_message(
                 session_id,
@@ -297,6 +377,9 @@ class AgentRuntime:
                 "UPDATE runs SET status = 'cancelled', completed_at = ?, error = 'Stopped by user' WHERE id = ?",
                 (utc_now(), run_id),
             )
+            self.history.record(
+                run_id, session_id, "run_cancelled", reason="cancelled"
+            )
             stopped = self._store_message(
                 session_id,
                 "assistant",
@@ -319,6 +402,12 @@ class AgentRuntime:
             self.db.execute(
                 "UPDATE runs SET status = 'failed', completed_at = ?, error = ? WHERE id = ?",
                 (utc_now(), message[:2000], run_id),
+            )
+            self.history.record(
+                run_id,
+                session_id,
+                "run_failed",
+                error_kind=self._run_error_kind(exc),
             )
             error_message = self._store_message(
                 session_id,
@@ -366,6 +455,21 @@ class AgentRuntime:
             "local_only": local_only,
             "demo": False,
         }
+
+    @staticmethod
+    def _run_error_kind(exc: Exception) -> str:
+        """Return a category only; raw exception text stays out of history."""
+        if isinstance(exc, ProviderError):
+            return AgentRuntime._provider_error_kind(str(exc))
+        if isinstance(exc, ToolError):
+            return "tool"
+        if isinstance(exc, ValueError):
+            return "validation"
+        if isinstance(exc, PermissionError):
+            return "permission"
+        if isinstance(exc, RuntimeError):
+            return "runtime"
+        return "unexpected"
 
     @staticmethod
     def _provider_error_kind(message: str) -> str:
@@ -657,6 +761,13 @@ Tool and safety rules:
             "UPDATE runs SET status = 'awaiting_approval' WHERE id = ?",
             (run_id,),
         )
+        self.history.record(
+            run_id,
+            session_id,
+            "approval_requested",
+            call_count=len(calls),
+            tool_names=[call["name"] for call in calls],
+        )
         await emit({"type": "state", "state": "awaiting_approval", "run_id": run_id, "session_id": session_id})
         await emit({"type": "plan_pending", "plan": plan, "run_id": run_id, "session_id": session_id})
         await self._activity(
@@ -674,6 +785,13 @@ Tool and safety rules:
             # live pending authorization behind.
             self.approvals.cancel_run(run_id)
             raise
+        self.history.record(
+            run_id,
+            session_id,
+            "approval_decided",
+            decision=decision.status,
+            call_count=len(decision.calls),
+        )
         if decision.status != "approved":
             raise PlanNotApprovedError(decision.status)
         self.db.execute("UPDATE runs SET status = 'running' WHERE id = ?", (run_id,))
@@ -799,6 +917,14 @@ Tool and safety rules:
                         f"Provider fallback · {config.name}",
                         "The primary provider failed before any tools were executed." + policy_note,
                     )
+                    self.history.record(
+                        run_id,
+                        session_id,
+                        "provider_fallback",
+                        provider=config.name,
+                        model=config.model,
+                        before_tools=True,
+                    )
                     break
                 else:
                     message = str(last_error)
@@ -862,6 +988,9 @@ Tool and safety rules:
                         "skill": skill_name,
                     }
                 )
+                self.history.record(
+                    run_id, session_id, "tool_started", tool=call["name"]
+                )
                 context = ToolContext(
                     run_id=run_id,
                     session_id=session_id,
@@ -910,6 +1039,13 @@ Tool and safety rules:
                         "result": serialized[:5000],
                         "skill": skill_name,
                     }
+                )
+                self.history.record(
+                    run_id,
+                    session_id,
+                    "tool_completed",
+                    tool=call["name"],
+                    status=status,
                 )
                 await self._activity(
                     emit,

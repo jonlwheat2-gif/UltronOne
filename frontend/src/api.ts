@@ -3,6 +3,8 @@ import type {
   AgentPlan,
   AgentPlanStatus,
   AgentRunStatus,
+  AgentRunHistoryDetail,
+  AgentRunHistoryList,
   Capability,
   DesktopStatus,
   KnowledgeDocument,
@@ -123,6 +125,8 @@ export const api = {
     wait_for_completion: waitForCompletion,
   })),
   agentRun: (runId: string) => request<AgentRunStatus>(`/agent/runs/${encodeURIComponent(runId)}`),
+  agentRuns: (limit = 50, offset = 0) => request<AgentRunHistoryList>(`/agent/runs?${new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString()}`),
+  agentRunHistory: (runId: string) => request<AgentRunHistoryDetail>(`/agent/runs/${encodeURIComponent(runId)}/history`),
   cancelAgentRun: (runId: string) => request<{ run_id: string; cancelled: boolean }>(`/agent/runs/${encodeURIComponent(runId)}/cancel`, json('POST')),
   agentPlans: (sessionId?: string, status: AgentPlanStatus = 'pending') => {
     const query = new URLSearchParams({ status })

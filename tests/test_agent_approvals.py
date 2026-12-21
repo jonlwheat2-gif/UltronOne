@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import time
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import backend.main as main
-from backend.agent import AgentRuntime
+from backend.agent import AgentRuntime, RunConflictError
 from backend.agent_approvals import (
     MAX_PENDING_PLANS,
     PlanApprovalStore,
@@ -169,6 +170,176 @@ async def test_plan_approval_is_digest_bound_and_resumes_exact_private_arguments
     )
     assert runtime.approvals.get(plan["id"])["status"] == "approved"
     assert not any(event["type"] == "tool_started" for event in events[: events.index(pending)])
+
+
+@pytest.mark.asyncio
+async def test_single_flight_preserves_exact_approval_and_private_history(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [
+            recording_response("private-argument"),
+            ModelResponse(content="Recording finished."),
+            ModelResponse(content="Next run finished."),
+        ],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "private prompt", emit, run_id="run-original")
+    original = runtime.active_tasks["run-original"]
+    pending = await next_event(queue, "plan_pending")
+
+    with pytest.raises(RunConflictError, match="already has active run"):
+        runtime.start(session_id, "duplicate prompt", emit, run_id="run-duplicate")
+    assert db.query_one("SELECT id FROM runs WHERE id = 'run-duplicate'") is None
+    assert len(adapter.calls) == 1
+    assert executed == []
+
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    result = await asyncio.wait_for(original, timeout=2)
+    assert result["status"] == "completed"
+    assert executed == [{"value": "private-argument"}]
+    assert len(adapter.calls) == 2
+
+    detail = runtime.run_history_detail("run-original")
+    assert detail is not None
+    kinds = [entry["kind"] for entry in detail["journal"]]
+    assert kinds == [
+        "run_started",
+        "provider_selected",
+        "approval_requested",
+        "approval_decided",
+        "tool_started",
+        "tool_completed",
+        "run_completed",
+    ]
+    requested = next(entry for entry in detail["journal"] if entry["kind"] == "approval_requested")
+    assert requested["data"] == {"call_count": 1, "tool_names": ["record"]}
+    assert detail["tools"] == [{
+        "name": "record",
+        "started": 1,
+        "completed": 1,
+        "failed": 0,
+        "in_progress": 0,
+        "outcome_unknown": 0,
+    }]
+    encoded = json.dumps(detail)
+    assert "private prompt" not in encoded
+    assert "private-argument" not in encoded
+    assert "arguments" not in requested["data"]
+
+    # Done callbacks release only their own session slot; a later turn is allowed.
+    await asyncio.sleep(0)
+    runtime.start(session_id, "next turn", emit, run_id="run-next")
+    next_result = await asyncio.wait_for(runtime.active_tasks["run-next"], timeout=2)
+    assert next_result["status"] == "completed"
+    assert len(adapter.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_http_duplicate_run_is_a_conflict_without_replacing_the_original(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response("http-original"), ModelResponse(content="Finished.")],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    monkeypatch.setattr(main, "runtime", runtime)
+    monkeypatch.setattr(main, "db", db)
+    runtime.start(session_id, "original", emit, run_id="run-http-original")
+    original = runtime.active_tasks["run-http-original"]
+    pending = await next_event(queue, "plan_pending")
+
+    with pytest.raises(main.HTTPException) as caught:
+        await main.chat(main.ChatPayload(
+            session_id=session_id,
+            content="duplicate",
+            wait_for_completion=False,
+        ))
+    assert caught.value.status_code == 409
+    assert db.query_one("SELECT COUNT(*) AS count FROM runs")["count"] == 1
+    assert len(adapter.calls) == 1
+
+    # The rejected request did not consume or alter the original authorization.
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    result = await asyncio.wait_for(original, timeout=2)
+    assert result["status"] == "completed"
+    assert executed == [{"value": "http-original"}]
+    assert len(adapter.calls) == 2
+
+
+def test_websocket_conflict_preserves_acceptance_order_and_original_plan(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response("websocket-original"), ModelResponse(content="Finished.")],
+    )
+    monkeypatch.setattr(main, "runtime", runtime)
+    monkeypatch.setattr(main, "db", db)
+
+    def until(socket, event_type: str, limit: int = 30) -> tuple[dict, list[dict]]:
+        seen = []
+        for _ in range(limit):
+            event = socket.receive_json()
+            seen.append(event)
+            if event.get("type") == event_type:
+                return event, seen
+        raise AssertionError(f"Did not receive {event_type}: {seen}")
+
+    with client.websocket_connect(
+        "/ws", headers={"Host": "127.0.0.1:8765"}
+    ) as socket:
+        assert socket.receive_json()["type"] == "connected"
+        socket.send_json({
+            "type": "message",
+            "session_id": session_id,
+            "content": "original websocket prompt",
+        })
+        pending, accepted_events = until(socket, "plan_pending")
+        assert accepted_events[0]["type"] == "run_accepted"
+        original_id = accepted_events[0]["run_id"]
+        assert pending["run_id"] == original_id
+
+        socket.send_json({
+            "type": "message",
+            "session_id": session_id,
+            "content": "duplicate websocket prompt",
+        })
+        conflict, conflict_events = until(socket, "error")
+        assert conflict["code"] == "run_conflict"
+        assert conflict["session_id"] == session_id
+        assert not any(event.get("type") == "run_accepted" for event in conflict_events)
+        assert db.query_one("SELECT COUNT(*) AS count FROM runs")["count"] == 1
+        assert executed == []
+
+        runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+        completed, _ = until(socket, "run_completed")
+        assert completed["run_id"] == original_id
+        assert executed == [{"value": "websocket-original"}]
+        assert len(adapter.calls) == 2
+
+    task = runtime.active_tasks.get(original_id)
+    deadline = time.monotonic() + 2
+    while task and not task.done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert task is None or task.done()
 
 
 @pytest.mark.asyncio
@@ -435,6 +606,12 @@ async def test_startup_recovery_and_pending_plan_bound_fail_closed(
     stale = db.query_one("SELECT status, error FROM runs WHERE id = 'stale-run'")
     assert stale["status"] == "failed"
     assert "No pending plan was resumed" in stale["error"]
+    recovered = runtime.run_history_detail("stale-run")
+    assert recovered is not None
+    assert recovered["run"]["error_kind"] == "restart"
+    assert recovered["journal"][-1]["kind"] == "runtime_restarted"
+    assert recovered["journal"][-1]["data"]["authorization_resumed"] is False
+    assert "No pending plan was resumed" not in json.dumps(recovered)
     assert runtime.recover_startup_runs() == 0
 
     store = PlanApprovalStore()
@@ -516,6 +693,61 @@ async def test_cancel_while_pending_marks_plan_cancelled_without_execution(
     assert executed == []
     assert len(adapter.calls) == 1
     assert runtime.approvals.get(pending["plan"]["id"])["status"] == "cancelled"
+    detail = runtime.run_history_detail("run-cancel")
+    assert detail is not None
+    kinds = [entry["kind"] for entry in detail["journal"]]
+    assert "cancel_requested" in kinds
+    assert kinds[-1] == "run_cancelled"
+    assert "tool_started" not in kinds
+    assert detail["run"]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_tool_marks_outcome_unknown_without_retry(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response("cancel-in-tool"), ModelResponse(content="Must not be requested.")],
+    )
+    queue: asyncio.Queue = asyncio.Queue()
+    tool_started = asyncio.Event()
+
+    async def emit(event):
+        await queue.put(event)
+
+    async def blocking_record(arguments, context):
+        executed.append(copy.deepcopy(arguments))
+        tool_started.set()
+        await asyncio.Event().wait()
+
+    definition = tools.get("record")
+    assert definition is not None
+    definition.handler = blocking_record
+    runtime.start(session_id, "Cancel during the tool", emit, run_id="run-tool-cancel")
+    task = runtime.active_tasks["run-tool-cancel"]
+    pending = await next_event(queue, "plan_pending")
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    await asyncio.wait_for(tool_started.wait(), timeout=2)
+
+    assert await runtime.cancel("run-tool-cancel") is True
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert executed == [{"value": "cancel-in-tool"}]
+    assert len(adapter.calls) == 1
+
+    detail = runtime.run_history_detail("run-tool-cancel")
+    assert detail is not None
+    kinds = [entry["kind"] for entry in detail["journal"]]
+    assert "tool_started" in kinds
+    assert "tool_completed" not in kinds
+    assert kinds[-2:] == ["cancel_requested", "run_cancelled"]
+    assert detail["counts_complete"] is True
+    assert detail["tools"][0]["started"] == 1
+    assert detail["tools"][0]["outcome_unknown"] == 1
+    assert "cancel-in-tool" not in json.dumps(detail)
 
 
 @pytest.mark.asyncio
