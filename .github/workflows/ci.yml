@@ -50,6 +50,7 @@ jobs:
       - name: Backend lint
         run: npm run lint
       - name: Backend tests
+        id: backend-tests
         shell: bash
         run: |
           log="${RUNNER_TEMP}/ultron-pytest.log"
@@ -58,14 +59,23 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
-            echo "::error title=Backend tests::pytest exited ${status}; annotated tail follows"
-            tail -n 60 "$log" | while IFS= read -r line; do
-              line=${line//'%'/'%25'}
-              line=${line//$'\r'/'%0D'}
-              printf '::error::%s\n' "$line"
-            done
+            # GitHub keeps only ten error annotations per step. Emit one
+            # escaped annotation so the traceback is not silently discarded.
+            message=$(tail -n 120 "$log")
+            message=${message//'%'/'%25'}
+            message=${message//$'\r'/'%0D'}
+            message=${message//$'\n'/'%0A'}
+            printf '::error title=Backend tests::pytest exited %s; full log is uploaded as a diagnostic artifact%%0A%s\n' "$status" "$message"
           fi
           exit "$status"
+      - name: Upload backend test diagnostics on failure
+        if: failure() && steps.backend-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ultron-one-linux-pytest-diagnostics
+          path: ${{ runner.temp }}/ultron-pytest.log
+          if-no-files-found: error
+          retention-days: 14
       - name: Frontend tests
         run: npm --prefix frontend test
       - name: Frontend typecheck and production build

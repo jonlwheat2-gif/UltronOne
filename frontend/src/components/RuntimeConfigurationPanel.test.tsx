@@ -15,7 +15,7 @@ const configuration: RuntimeConfiguration = {
     data_dir: '/tmp/ultron-test/data',
     database_path: '/tmp/ultron-test/data/ultron.db',
     workspace_dir: '/tmp/ultron-test/workspace',
-    schema_version: 6,
+    schema_version: 7,
   },
   security: {
     api_token_configured: true,

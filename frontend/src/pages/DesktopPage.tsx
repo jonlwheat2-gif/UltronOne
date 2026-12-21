@@ -25,9 +25,17 @@ import {
 import { api } from '../api'
 import NetworkInventoryPanel from '../components/NetworkInventoryPanel'
 import PilotPanel from '../components/PilotPanel'
+import ReminderRecurrenceFields from '../components/ReminderRecurrenceFields'
 import { isNativeShell, nativeInvoke } from '../native'
-import { localDateTimeInputToIso, reminderEditDueInput } from '../reminderUtils'
-import type { DesktopStatus, NativeRuntimeStatus, Reminder } from '../types'
+import {
+  defaultReminderRecurrence,
+  describeReminderRecurrence,
+  isRecurringReminder,
+  reminderDueInputToApi,
+  reminderEditDueInput,
+  reminderRecurrenceInput,
+} from '../reminderUtils'
+import type { DesktopStatus, NativeRuntimeStatus, Reminder, ReminderRecurrenceInput } from '../types'
 
 interface DesktopPageProps {
   dataVersion: number
@@ -63,11 +71,13 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
   const [timerLabel, setTimerLabel] = useState('Focus break')
   const [reminderTitle, setReminderTitle] = useState('')
   const [reminderDue, setReminderDue] = useState(nextHourLocal)
+  const [reminderRecurrence, setReminderRecurrence] = useState<ReminderRecurrenceInput>(() => defaultReminderRecurrence())
   const [autostart, setAutostart] = useState(false)
   const [nativeStatus, setNativeStatus] = useState<NativeRuntimeStatus | null>(null)
   const [editingReminderId, setEditingReminderId] = useState('')
   const [editTitle, setEditTitle] = useState('')
   const [editDue, setEditDue] = useState('')
+  const [editRecurrence, setEditRecurrence] = useState<ReminderRecurrenceInput>(() => defaultReminderRecurrence())
   const [inventoryBusy, setInventoryBusy] = useState(false)
 
   const load = useCallback(async () => {
@@ -192,9 +202,10 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
     if (!reminderTitle.trim()) return
     setBusyId('reminder')
     try {
-      await api.createReminder(reminderTitle.trim(), localDateTimeInputToIso(reminderDue))
+      await api.createReminder(reminderTitle.trim(), reminderDueInputToApi(reminderDue, reminderRecurrence), reminderRecurrence)
       setReminderTitle('')
-      notify('Reminder saved locally.')
+      setReminderRecurrence(defaultReminderRecurrence())
+      notify(reminderRecurrence.type === 'none' ? 'Reminder saved locally.' : 'Recurring reminder saved locally; missed occurrences will coalesce.')
       await load()
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not create reminder.', 'error')
@@ -206,8 +217,8 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
   const cancelReminder = async (id: string) => {
     setBusyId(id)
     try {
-      await api.cancelReminder(id)
-      setReminders((current) => current.map((item) => item.id === id ? { ...item, status: 'cancelled' } : item))
+      const result = await api.cancelReminder(id)
+      setReminders((current) => current.map((item) => item.id === id ? result.reminder || { ...item, status: 'cancelled' as const } : item))
       notify('Reminder cancelled.')
       onDataChange()
     } catch (error) {
@@ -220,13 +231,14 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
   const beginEditReminder = (item: Reminder) => {
     setEditingReminderId(item.id)
     setEditTitle(item.title)
-    setEditDue(reminderEditDueInput(item))
+    setEditDue(reminderEditDueInput(item, Date.now(), isRecurringReminder(item) ? item.recurrence_timezone : undefined))
+    setEditRecurrence(reminderRecurrenceInput(item))
   }
 
   const saveReminderEdit = async (id: string) => {
     setBusyId(id)
     try {
-      const result = await api.editReminder(id, editTitle.trim(), localDateTimeInputToIso(editDue))
+      const result = await api.editReminder(id, editTitle.trim(), reminderDueInputToApi(editDue, editRecurrence), editRecurrence)
       setReminders((current) => current.map((item) => item.id === id ? result.reminder : item))
       setEditingReminderId('')
       notify('Reminder updated.')
@@ -257,7 +269,9 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
     try {
       const result = await api.acknowledgeReminder(id)
       setReminders((current) => current.map((item) => item.id === id ? result.reminder : item))
-      notify('Reminder marked delivered after your acknowledgment.')
+      notify(isRecurringReminder(result.reminder) && result.reminder.status === 'scheduled'
+        ? `Acknowledged. Next occurrence: ${new Date(result.reminder.due_at).toLocaleString()}.`
+        : 'Reminder marked delivered after your acknowledgment.')
       onDataChange()
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not acknowledge reminder.', 'error')
@@ -321,24 +335,40 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
 
         <section className="panel desktop-action-card"><div className="panel-heading"><div><div className="eyebrow">PERSISTENT SCHEDULER</div><h3>Quick timer</h3></div><Timer size={18} /></div><div className="inline-form"><input value={timerLabel} onChange={(event) => setTimerLabel(event.target.value)} disabled={!featureControllable('quick-timer')} /><input className="input-numeric" type="number" min={1} value={timerSeconds} onChange={(event) => setTimerSeconds(Number(event.target.value))} disabled={!featureControllable('quick-timer')} /><button className="primary-button" disabled={!featureControllable('quick-timer') || busyId === 'timer'} onClick={() => void startTimer()}>{busyId === 'timer' ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Start</button></div><p>Seconds. Timers survive runtime restarts and deliver through the live event channel.</p></section>
 
-        <section className="panel desktop-action-card"><div className="panel-heading"><div><div className="eyebrow">LOCAL REMINDER</div><h3>Remind me</h3></div><Bell size={18} /></div><div className="reminder-form"><input value={reminderTitle} onChange={(event) => setReminderTitle(event.target.value)} placeholder="Call Mom" disabled={!featureControllable('reminder')} /><input type="datetime-local" value={reminderDue} onChange={(event) => setReminderDue(event.target.value)} disabled={!featureControllable('reminder')} /><button className="primary-button" disabled={!featureControllable('reminder') || !reminderTitle.trim() || busyId === 'reminder'} onClick={() => void createReminder()}>{busyId === 'reminder' ? <LoaderCircle className="spin" size={14} /> : <Bell size={14} />} Set reminder</button></div></section>
+        <section className="panel desktop-action-card">
+          <div className="panel-heading"><div><div className="eyebrow">LOCAL REMINDER</div><h3>Remind me</h3></div><Bell size={18} /></div>
+          <div className="reminder-form">
+            <input value={reminderTitle} onChange={(event) => setReminderTitle(event.target.value)} placeholder="Call Mom" disabled={!featureControllable('reminder')} />
+            <input type="datetime-local" value={reminderDue} onChange={(event) => setReminderDue(event.target.value)} disabled={!featureControllable('reminder')} />
+            <ReminderRecurrenceFields value={reminderRecurrence} onChange={setReminderRecurrence} disabled={!featureControllable('reminder') || busyId === 'reminder'} labelPrefix="New reminder" />
+            <button className="primary-button" disabled={!featureControllable('reminder') || !reminderTitle.trim() || busyId === 'reminder'} onClick={() => void createReminder()}>{busyId === 'reminder' ? <LoaderCircle className="spin" size={14} /> : <Bell size={14} />} Set reminder</button>
+          </div>
+          <p className="muted-copy">Recurring rows stay due until acknowledged. Missed occurrences coalesce; edit or snooze re-anchors the series, and cancel stops it.</p>
+        </section>
       </div>
 
       <div className="desktop-secondary-grid">
         <section className="panel reminders-panel">
           <div className="panel-heading"><div><div className="eyebrow">PERSISTENT LOCAL OUTBOX</div><h3>Reminders & timers</h3></div><span className="count-badge">{reminders.filter((item) => item.status === 'scheduled' || item.status === 'due').length}</span></div>
-          <p className="reminder-delivery-note">Due rows stay here until you explicitly mark them delivered. Edit or snooze reschedules them; cancel removes them from the due queue.</p>
+          <p className="reminder-delivery-note">Due rows stay here until you explicitly acknowledge them. One-shot rows become delivered; recurring rows advance once to their next future occurrence. Missed occurrences coalesce, edit/snooze re-anchors the series, and cancel stops it.</p>
           <div className="reminder-list">{reminders.length === 0 ? <div className="empty-state empty-state--compact"><Clock3 size={23} /><p>No reminders yet. Enable the scheduler modules above to create one.</p></div> : reminders.slice(0, 50).map((item) => <div key={item.id} className={`reminder-item ${item.status === 'due' ? 'reminder-item--due' : ''}`}>
             <div className="reminder-item__icon">{item.kind === 'timer' ? <Timer size={15} /> : <Bell size={15} />}</div>
-            <div><strong>{item.title}</strong><span>{new Date(item.due_at).toLocaleString()} · {item.kind}</span></div>
+            <div><strong>{item.title}</strong><span>{new Date(item.due_at).toLocaleString()} · {item.kind}{describeReminderRecurrence(item) ? ` · ${describeReminderRecurrence(item)}` : ''}</span></div>
             <span className={`status-badge status-badge--${item.status === 'scheduled' ? 'active' : item.status === 'due' ? 'partial' : 'archived'}`}>{item.status}</span>
             <div className="reminder-item__actions">
-              {item.status === 'due' && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void acknowledgeReminder(item.id)}><Check size={12} /> Mark delivered</button>}
+              {item.status === 'due' && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void acknowledgeReminder(item.id)}><Check size={12} /> {isRecurringReminder(item) ? 'Acknowledge & schedule next' : 'Mark delivered'}</button>}
               {(item.status === 'scheduled' || item.status === 'due') && <button className="secondary-button" disabled={busyId === item.id} onClick={() => void snoozeReminder(item.id, 5)}>+5 min</button>}
               {(item.status === 'scheduled' || item.status === 'due') && <button className="icon-button icon-button--small" disabled={busyId === item.id} onClick={() => beginEditReminder(item)} aria-label={`Edit ${item.title}`}><Pencil size={13} /></button>}
               {(item.status === 'scheduled' || item.status === 'due') && <button className="icon-button icon-button--small" disabled={busyId === item.id} onClick={() => void cancelReminder(item.id)} aria-label={`Cancel ${item.title}`}><Trash2 size={13} /></button>}
             </div>
-            {editingReminderId === item.id && <div className="reminder-edit-form"><input value={editTitle} maxLength={200} onChange={(event) => setEditTitle(event.target.value)} aria-label="Reminder title" /><input type="datetime-local" value={editDue} onChange={(event) => setEditDue(event.target.value)} aria-label="Reminder due time" /><button className="primary-button" disabled={busyId === item.id || !editTitle.trim()} onClick={() => void saveReminderEdit(item.id)}>{busyId === item.id ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />} Save</button><button className="secondary-button" disabled={busyId === item.id} onClick={() => setEditingReminderId('')}>Cancel edit</button></div>}
+            {editingReminderId === item.id && <div className="reminder-edit-form">
+              <input value={editTitle} maxLength={200} onChange={(event) => setEditTitle(event.target.value)} aria-label="Reminder title" />
+              <input type="datetime-local" value={editDue} onChange={(event) => setEditDue(event.target.value)} aria-label="Reminder due time" />
+              <ReminderRecurrenceFields value={editRecurrence} onChange={setEditRecurrence} disabled={busyId === item.id} labelPrefix="Edit reminder" />
+              <small className="muted-copy">Saving a changed due time or timezone re-anchors the series. Title/frequency-only edits retain its wall-time anchor.</small>
+              <button className="primary-button" disabled={busyId === item.id || !editTitle.trim()} onClick={() => void saveReminderEdit(item.id)}>{busyId === item.id ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />} Save</button>
+              <button className="secondary-button" disabled={busyId === item.id} onClick={() => setEditingReminderId('')}>Cancel edit</button>
+            </div>}
           </div>)}</div>
         </section>
         <section className="panel native-settings-panel"><div className="panel-heading"><div><div className="eyebrow">NATIVE SHELL</div><h3>Window & startup</h3></div><Monitor size={18} /></div><button className="native-setting-row" disabled={!isNativeShell()} onClick={() => void nativeAction('toggle_hud')}><GalleryVerticalEnd size={17} /><div><strong>Floating HUD</strong><span>Always-on-top compact core · Ctrl+Shift+U</span></div><ChevronRight size={15} /></button><button className="native-setting-row" disabled={!isNativeShell()} onClick={() => void nativeAction('set_autostart')}><Zap size={17} /><div><strong>Launch at sign-in</strong><span>Per-user Windows autostart</span></div><span className={`mini-badge ${autostart ? 'mini-badge--ok' : ''}`}>{autostart ? 'ON' : 'OFF'}</span></button><div className="vault-note"><ShieldCheck size={15} /><p>Global shortcuts and tray controls require the packaged Tauri shell. They are disabled in a normal browser.</p></div>{nativeStatus && <div className="system-facts" aria-label="Native runtime diagnostics"><span>Runtime {nativeStatus.ready ? 'ready' : 'starting'} · port {nativeStatus.port}</span><span>PID {nativeStatus.pid || '—'} · {nativeStatus.mode}</span><span>Tray {nativeStatus.trayReady ? 'ready' : 'unavailable'}</span><span>Shortcut {nativeStatus.shortcutReady ? 'registered' : 'unavailable'}</span></div>}</section>

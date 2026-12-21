@@ -25,7 +25,7 @@ import { pollAgentRunUntilTerminal, terminalAgentRun } from './agentRunPolling'
 import CoreOrb from './components/CoreOrb'
 import DueReminderTray from './components/DueReminderTray'
 import { isNativeShell, nativeInvoke } from './native'
-import { acceptReminderRevision, claimReminderPresentation, clearReminderPresentations, reminderPresentationKey, upsertReminder, withoutReminder } from './reminderUtils'
+import { acceptReminderRevision, claimReminderPresentation, clearReminderPresentations, isRecurringReminder, reminderPresentationKey, upsertReminder, withoutReminder } from './reminderUtils'
 import type { ReminderRevision } from './reminderUtils'
 import ChatPage from './pages/ChatPage'
 import DesktopPage from './pages/DesktopPage'
@@ -44,6 +44,7 @@ import type {
   Page,
   Provider,
   Reminder,
+  ReminderRecurrenceInput,
   Session,
   Settings,
   Stats,
@@ -146,6 +147,7 @@ export default function App() {
   const [toast, setToast] = useState<{ id: number; message: string; kind: 'success' | 'error' } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const presentedRemindersRef = useRef<Set<string>>(new Set())
+  const presentedReminderRevisionsRef = useRef<Map<string, number>>(new Map())
   const reminderRevisionsRef = useRef<Map<string, ReminderRevision>>(new Map())
   const dueRefreshSequenceRef = useRef(0)
   const activeSessionRef = useRef(activeSessionId)
@@ -254,6 +256,9 @@ export default function App() {
   const onImported = useCallback(async () => {
     // Imported/cleared data is a new authoritative snapshot, not an older socket revision.
     reminderRevisionsRef.current.clear()
+    presentedRemindersRef.current.clear()
+    presentedReminderRevisionsRef.current.clear()
+    setDismissedDueReminders(new Set())
     await Promise.all([refreshSessions(), refreshProviders(), refreshSettings(), refreshStats(), refreshEvents(), refreshDueReminders()])
     onDataChange()
   }, [refreshSessions, refreshProviders, refreshSettings, refreshStats, refreshEvents, refreshDueReminders, onDataChange])
@@ -348,34 +353,58 @@ export default function App() {
     if (activeSessionId) void loadMessages(activeSessionId)
   }, [activeSessionId, loadMessages])
 
-  const reminderAction = useCallback(async (id: string, action: 'acknowledge' | 'snooze5' | 'snooze15' | 'cancel' | 'edit', title?: string, dueAt?: string) => {
+  const reminderAction = useCallback(async (
+    id: string,
+    action: 'acknowledge' | 'snooze5' | 'snooze15' | 'cancel' | 'edit',
+    title?: string,
+    dueAt?: string,
+    recurrence?: ReminderRecurrenceInput,
+  ) => {
     setReminderBusyId(id)
     try {
       let reminder: Reminder
       if (action === 'acknowledge') reminder = (await api.acknowledgeReminder(id)).reminder
       else if (action === 'cancel') {
-        await api.cancelReminder(id)
+        const result = await api.cancelReminder(id)
         const currentRevision = reminderRevisionsRef.current.get(id)
-        acceptReminderRevision(reminderRevisionsRef.current, {
-          id, due_at: currentRevision?.due_at || '', status: 'cancelled',
-        })
-        setDueReminders((current) => withoutReminder(current, id))
-        setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
-        clearReminderPresentations(presentedRemindersRef.current, id)
+        const cancelled: ReminderRevision = {
+          ...(result.reminder || { id, due_at: currentRevision?.due_at || '' }),
+          id,
+          status: 'cancelled',
+          revision: result.reminder?.revision ?? currentRevision?.revision,
+        }
+        const responseVersioned = typeof result.reminder?.revision === 'number'
+        // A successful HTTP delete is confirmation even when an older server
+        // omits the row. Record that terminal fact directly, but never fabricate
+        // a newer revision for an unversioned response. The local fallback may
+        // carry the current number for ordering without making the response v7.
+        const accepted = responseVersioned
+          ? acceptReminderRevision(reminderRevisionsRef.current, cancelled)
+          : true
+        if (accepted) {
+          if (!responseVersioned) reminderRevisionsRef.current.set(id, cancelled)
+          setDueReminders((current) => withoutReminder(current, id))
+          setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
+          clearReminderPresentations(presentedRemindersRef.current, id, presentedReminderRevisionsRef.current)
+        }
         void refreshDueReminders()
         notify('Reminder cancelled.')
         onDataChange()
         return true
       } else if (action === 'edit') {
         if (title === undefined || dueAt === undefined) throw new Error('Reminder title and due time are required.')
-        reminder = (await api.editReminder(id, title, dueAt)).reminder
+        reminder = (await api.editReminder(id, title, dueAt, recurrence)).reminder
       } else reminder = (await api.snoozeReminder(id, action === 'snooze5' ? 5 : 15)).reminder
-      acceptReminderRevision(reminderRevisionsRef.current, reminder)
-      setDueReminders((current) => withoutReminder(current, id))
-      setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
-      clearReminderPresentations(presentedRemindersRef.current, id)
+      if (acceptReminderRevision(reminderRevisionsRef.current, reminder)) {
+        setDueReminders((current) => withoutReminder(current, id))
+        setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${id}:`))))
+        clearReminderPresentations(presentedRemindersRef.current, id, presentedReminderRevisionsRef.current)
+      }
       void refreshDueReminders()
-      notify(action === 'acknowledge' ? 'Reminder marked delivered.' : action === 'edit' ? 'Reminder updated.' : 'Reminder snoozed.')
+      const recurred = action === 'acknowledge' && isRecurringReminder(reminder) && reminder.status === 'scheduled'
+      notify(recurred
+        ? `Acknowledged. Next occurrence: ${new Date(reminder.due_at).toLocaleString()}.`
+        : action === 'acknowledge' ? 'Reminder marked delivered.' : action === 'edit' ? 'Reminder updated.' : 'Reminder snoozed.')
       onDataChange()
       return true
     } catch (error) {
@@ -496,16 +525,33 @@ export default function App() {
           if (!acceptReminderRevision(reminderRevisionsRef.current, changed)) break
         } else if (changedId) {
           const currentRevision = reminderRevisionsRef.current.get(changedId)
+          if (!currentRevision || currentRevision.revision !== undefined) {
+            // An ID-only legacy cancellation has no revision to order against
+            // a schema-v7 row. Never invent one: reconcile the authoritative
+            // HTTP outbox and leave the monotonic high-water mark untouched.
+            void refreshDueReminders()
+            onDataChange()
+            break
+          }
+          // In a wholly legacy context, retain the old due-time fallback. The
+          // cancellation remains unversioned rather than becoming a fake v7
+          // revision that could suppress a later legitimate occurrence.
           if (!acceptReminderRevision(reminderRevisionsRef.current, {
-            id: changedId, due_at: currentRevision?.due_at || '', status: 'cancelled',
-          })) break
+            id: changedId,
+            due_at: currentRevision.due_at,
+            status: 'cancelled',
+          })) {
+            void refreshDueReminders()
+            onDataChange()
+            break
+          }
         }
         if (changed?.status === 'due') {
           // A due-state update is not an acknowledgment or a new presentation.
           // Preserve local dismissal and retry deduplication for this revision.
           setDueReminders((current) => upsertReminder(current, changed))
         } else if (changedId) {
-          clearReminderPresentations(presentedRemindersRef.current, changedId)
+          clearReminderPresentations(presentedRemindersRef.current, changedId, presentedReminderRevisionsRef.current)
           setDismissedDueReminders((current) => new Set([...current].filter((key) => !key.startsWith(`${changedId}:`))))
           setDueReminders((current) => withoutReminder(current, changedId))
         }
@@ -518,7 +564,7 @@ export default function App() {
         if (!reminder?.id || reminder.status !== 'due') break
         if (!acceptReminderRevision(reminderRevisionsRef.current, reminder)) break
         setDueReminders((current) => upsertReminder(current, reminder))
-        if (claimReminderPresentation(presentedRemindersRef.current, reminder)) {
+        if (claimReminderPresentation(presentedRemindersRef.current, reminder, presentedReminderRevisionsRef.current)) {
           notify(`${reminder.kind === 'timer' ? 'Timer' : 'Reminder'}: ${reminder.title}`)
           // OS/browser notification APIs are best-effort presentation hints,
           // not acknowledgment. Only the explicit tray action marks delivered.
@@ -798,7 +844,7 @@ export default function App() {
           {page === 'chat' && <CoreRail state={coreState} running={running} connection={connection} provider={activeProvider} stats={stats} activities={activities} onNavigate={navigate} />}
         </div>
       </div>
-      <DueReminderTray reminders={visibleDueReminders} busyId={reminderBusyId} onAcknowledge={(id) => reminderAction(id, 'acknowledge')} onSnooze={(id, minutes) => reminderAction(id, minutes === 5 ? 'snooze5' : 'snooze15')} onEdit={(id, title, dueAt) => reminderAction(id, 'edit', title, dueAt)} onCancel={(id) => reminderAction(id, 'cancel')} onOpenDesktop={() => navigate('desktop')} onDismiss={dismissDueReminder} />
+      <DueReminderTray reminders={visibleDueReminders} busyId={reminderBusyId} onAcknowledge={(id) => reminderAction(id, 'acknowledge')} onSnooze={(id, minutes) => reminderAction(id, minutes === 5 ? 'snooze5' : 'snooze15')} onEdit={(id, title, dueAt, recurrence) => reminderAction(id, 'edit', title, dueAt, recurrence)} onCancel={(id) => reminderAction(id, 'cancel')} onOpenDesktop={() => navigate('desktop')} onDismiss={dismissDueReminder} />
       {toast && <div key={toast.id} className={`toast toast--${toast.kind} toast-enter`} role="status">{toast.kind === 'error' ? <WifiOff size={16} /> : <CheckCircle2 size={16} />}<span>{toast.message}</span><button onClick={() => setToast(null)}><X size={14} /></button></div>}
     </div>
   )

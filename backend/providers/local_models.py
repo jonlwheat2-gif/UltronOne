@@ -17,6 +17,7 @@ from .capabilities import normalize_model_details
 
 MAX_MODELS = 200
 MAX_RESPONSE_BYTES = 1_000_000
+MAX_JSON_DEPTH = 256
 MAX_WARNINGS = 10
 
 
@@ -188,6 +189,37 @@ def normalize_compatible_inventory(body: Any) -> dict[str, Any]:
     }
 
 
+def _exceeds_json_depth(text: str) -> bool:
+    """Check container nesting without relying on CPython's recursion limit.
+
+    JSON decoder nesting limits have varied between Python patch releases. Scan
+    the decoded input first so a deeply nested response is rejected consistently
+    before the decoder can build an excessively deep object graph. Brackets in
+    strings (including escaped quotes and backslashes) do not affect the count.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return True
+        elif character in "]}":
+            depth = max(0, depth - 1)
+    return False
+
+
 async def _read_json(response: Any) -> Any:
     if response.status_code in {401, 403}:
         raise LocalModelError("The local model endpoint rejected authentication. Check the entered key and runtime permissions.")
@@ -202,8 +234,14 @@ async def _read_json(response: Any) -> Any:
         if len(content) + len(chunk) > MAX_RESPONSE_BYTES:
             raise LocalModelError("The local model inventory response exceeded the 1 MB safety limit.")
         content.extend(chunk)
+    raw = bytes(content)
     try:
-        return json.loads(bytes(content))
+        # json.detect_encoding preserves the byte-input encodings accepted by
+        # json.loads while giving the depth scanner actual Unicode characters.
+        text = raw.decode(json.detect_encoding(raw))
+        if _exceeds_json_depth(text):
+            raise LocalModelError("The local model endpoint returned invalid JSON.")
+        return json.loads(text)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise LocalModelError("The local model endpoint returned invalid JSON.") from exc
 

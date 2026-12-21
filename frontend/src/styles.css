@@ -774,6 +774,16 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .desktop-action-card > p { margin: 8px 0 0; color: var(--faint); font-size: 8px; }
 .reminder-form { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .reminder-form .primary-button { grid-column: 1 / -1; justify-self: end; }
+.reminder-recurrence-fields { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: end; gap: 8px; grid-column: 1 / -1; padding: 9px; border: 1px solid var(--border); border-radius: 7px; }
+.reminder-recurrence-fields label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; }
+.reminder-recurrence-fields label > span { color: var(--faint); font-size: 9px; }
+.reminder-recurrence-fields select, .reminder-recurrence-fields input { min-height: 32px; }
+.reminder-recurrence-fields__interval { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.reminder-recurrence-fields__interval input { width: 82px; }
+.reminder-recurrence-fields__timezone { flex: 1 1 180px; }
+.reminder-recurrence-fields__timezone input { width: 100%; }
+.reminder-recurrence-fields__unit { padding-bottom: 8px; color: var(--muted); font-size: 10px; }
+.reminder-recurrence-fields > small { flex-basis: 100%; font-size: 9px; line-height: 1.45; }
 .weather-result { display: flex; flex-direction: column; gap: 4px; margin-top: 11px; padding: 10px; border: 1px solid rgba(var(--cyan-rgb), 0.12); border-radius: 8px; background: rgba(var(--cyan-rgb), 0.025); }
 .weather-result > strong { color: #b8edf3; font-size: 12px; }
 .weather-result > span { color: var(--text-soft); font-size: 9px; }
