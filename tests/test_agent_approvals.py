@@ -142,6 +142,7 @@ async def test_plan_approval_is_digest_bound_and_resumes_exact_private_arguments
     original_digest = plan["digest"]
     assert plan["status"] == "pending"
     assert plan["calls"][0]["category"] == "local_write"
+    assert plan["review_reasons"] == ["Global plan-first"]
     assert plan["calls"][0]["arguments"] == {"value": "original"}
     assert len(plan["calls"][0]["digest"]) == 64
     assert executed == []
@@ -268,6 +269,134 @@ async def test_automatic_mode_preserves_existing_loop_but_validates_whole_batch(
     assert invalid["status"] == "failed"
     assert invalid_executed == []
     assert len(invalid_adapter.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_per_tool_opt_in_holds_the_whole_batch_in_automatic_mode(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [
+            ModelResponse(
+                content="Two calls need one batch decision.",
+                tool_calls=[
+                    ToolCall(id="call-record", name="record", arguments={"value": "first"}),
+                    ToolCall(id="call-other", name="other", arguments={"value": "second"}),
+                ],
+            ),
+            ModelResponse(content="Both approved calls finished."),
+        ],
+        mode="automatic",
+    )
+
+    async def other(arguments, context):
+        executed.append(copy.deepcopy(arguments))
+        return {"recorded": arguments["value"]}
+
+    tools._add(
+        "other",
+        "A second fake tool that is not individually opted in.",
+        object_schema({"value": {"type": "string"}}, ["value"]),
+        other,
+    )
+    db.set_settings({"tool_approval_required": ["record"]})
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record two values", emit, run_id="run-per-tool")
+    task = runtime.active_tasks["run-per-tool"]
+    pending = await next_event(queue, "plan_pending")
+    assert pending["plan"]["call_count"] == 2
+    assert pending["plan"]["review_reasons"] == ["Per-tool review: record"]
+    assert executed == []
+    assert len(adapter.calls) == 1
+
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "completed"
+    assert executed == [{"value": "first"}, {"value": "second"}]
+    assert len(adapter.calls) == 2
+
+
+def test_global_plan_first_cannot_be_bypassed_by_per_tool_settings(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [],
+        mode="plan_first",
+    )
+    calls = [{"id": "call-record", "name": "record", "arguments": {"value": "original"}}]
+    db.set_settings({"tool_approval_required": []})
+    assert runtime._tool_approval_reasons(calls) == ["Global plan-first"]
+    db.set_settings({"tool_approval_required": ["record"]})
+    assert runtime._tool_approval_reasons(calls) == [
+        "Global plan-first",
+        "Per-tool review: record",
+    ]
+
+
+def test_review_reasons_are_part_of_the_plan_digest() -> None:
+    store = PlanApprovalStore()
+    details = {
+        "run_id": "run-reasons",
+        "session_id": "session",
+        "calls": [{"id": "call", "name": "record", "arguments": {"value": "original"}}],
+        "tool_details": {},
+        "allowed_tools": None,
+        "skill_name": None,
+    }
+    per_tool = store.create(**details, review_reasons=["Per-tool review: record"])
+    global_plan = store.create(**details, review_reasons=["Global plan-first"])
+    assert per_tool["digest"] != global_plan["digest"]
+    assert per_tool["review_reasons"] == ["Per-tool review: record"]
+    assert global_plan["review_reasons"] == ["Global plan-first"]
+
+
+@pytest.mark.parametrize(
+    ("override", "expected_reason"),
+    [
+        ({"tool_approval_required": "record"}, "Per-tool approval policy is invalid; review is required."),
+        ({"tool_approval_required": ["missing_tool"]}, "Per-tool approval policy is invalid; review is required."),
+        ({"tool_approval_mode": "unexpected"}, "Global tool approval mode is invalid; review is required."),
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_approval_policy_fails_closed(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    override: dict,
+    expected_reason: str,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response()],
+        mode="automatic",
+    )
+    db.set_settings(override)
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record this", emit, run_id="run-invalid-policy")
+    task = runtime.active_tasks["run-invalid-policy"]
+    pending = await next_event(queue, "plan_pending")
+    assert expected_reason in pending["plan"]["review_reasons"]
+    assert executed == []
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], False)
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert executed == []
+    assert len(adapter.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -593,20 +722,49 @@ def test_http_fallback_is_asynchronous_and_recovers_exact_plan(
         client.delete(f"/api/sessions/{session_id}")
 
 
-def test_approval_mode_validation_and_import_neutrality(client: TestClient) -> None:
+def test_approval_policy_validation_and_import_neutrality(client: TestClient) -> None:
     original = main.db.get_settings()["tool_approval_mode"]
+    original_required = main.db.get_settings()["tool_approval_required"]
     try:
         invalid = client.patch("/api/settings", json={"tool_approval_mode": "always"})
         assert invalid.status_code == 400
-        main.db.set_settings({"tool_approval_mode": "automatic"})
+        for policy in (
+            "calculate",
+            ["calculate", "calculate"],
+            ["not_a_tool"],
+            [1],
+        ):
+            response = client.patch("/api/settings", json={"tool_approval_required": policy})
+            assert response.status_code == 400, response.text
+
+        valid = client.patch("/api/settings", json={
+            "tool_approval_required": ["memory_search", "calculate"],
+        })
+        assert valid.status_code == 200, valid.text
+        assert valid.json()["settings"]["tool_approval_required"] == ["calculate", "memory_search"]
+
+        main.db.set_settings({
+            "tool_approval_mode": "plan_first",
+            "tool_approval_required": ["calculate"],
+        })
         exported = client.get("/api/export").json()
         assert "tool_approval_mode" not in exported["settings"]
+        assert "tool_approval_required" not in exported["settings"]
+
+        main.db.set_settings({"tool_approval_mode": "automatic", "tool_approval_required": []})
         imported = client.post("/api/import", json={
             "product": "ULTRON ONE",
             "schema_version": 6,
-            "settings": {"tool_approval_mode": "plan_first"},
+            "settings": {
+                "tool_approval_mode": "plan_first",
+                "tool_approval_required": ["calculate"],
+            },
         })
         assert imported.status_code == 200, imported.text
         assert main.db.get_settings()["tool_approval_mode"] == "automatic"
+        assert main.db.get_settings()["tool_approval_required"] == []
     finally:
-        main.db.set_settings({"tool_approval_mode": original})
+        main.db.set_settings({
+            "tool_approval_mode": original,
+            "tool_approval_required": original_required,
+        })

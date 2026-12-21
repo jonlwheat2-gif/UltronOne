@@ -597,6 +597,35 @@ Tool and safety rules:
             calls.append(message_from_call(call))
         return calls
 
+    def _tool_approval_reasons(self, calls: list[dict[str, Any]]) -> list[str]:
+        """Return additive review reasons; malformed local policy fails closed."""
+        settings = self.db.get_settings()
+        mode = settings.get("tool_approval_mode")
+        reasons: list[str] = []
+        if mode == "plan_first":
+            reasons.append("Global plan-first")
+        elif mode != "automatic":
+            reasons.append("Global tool approval mode is invalid; review is required.")
+
+        required = settings.get("tool_approval_required", [])
+        valid = (
+            isinstance(required, list)
+            and len(required) <= 32
+            and all(isinstance(name, str) and name for name in required)
+            and len(set(required)) == len(required)
+        )
+        if valid and required:
+            known_names = {item["name"] for item in self.tools.capabilities()}
+            known_names.update(row["name"] for row in self.db.query("SELECT name FROM proposals"))
+            valid = not (set(required) - known_names)
+        if not valid:
+            reasons.append("Per-tool approval policy is invalid; review is required.")
+        elif required:
+            selected = set(required)
+            for name in sorted({call["name"] for call in calls} & selected):
+                reasons.append(f"Per-tool review: {name}")
+        return reasons
+
     async def _wait_for_tool_plan(
         self,
         *,
@@ -606,6 +635,7 @@ Tool and safety rules:
         summary: str,
         allowed_tools: set[str] | None,
         skill_name: str | None,
+        review_reasons: list[str],
         emit: Emitter,
     ) -> list[dict[str, Any]]:
         details = {}
@@ -621,6 +651,7 @@ Tool and safety rules:
             allowed_tools=allowed_tools,
             skill_name=skill_name,
             summary=summary,
+            review_reasons=review_reasons,
         )
         self.db.execute(
             "UPDATE runs SET status = 'awaiting_approval' WHERE id = ?",
@@ -807,7 +838,8 @@ Tool and safety rules:
                     tool_calls=calls,
                     metadata={"step": step + 1, "skill": skill_name},
                 )
-            if calls and self.db.get_settings().get("tool_approval_mode") == "plan_first":
+            approval_reasons = self._tool_approval_reasons(calls) if calls else []
+            if approval_reasons:
                 calls = await self._wait_for_tool_plan(
                     run_id=run_id,
                     session_id=session_id,
@@ -815,6 +847,7 @@ Tool and safety rules:
                     summary=response.content or "",
                     allowed_tools=allowed_tools,
                     skill_name=skill_name,
+                    review_reasons=approval_reasons,
                     emit=emit,
                 )
             await emit({"type": "state", "state": "acting", "run_id": run_id, "session_id": session_id, "skill": skill_name})

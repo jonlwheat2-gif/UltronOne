@@ -3,8 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import process from 'node:process'
+import { validateNativeDevelopmentEnvironment } from '../frontend/src/runtimeConfig.mjs'
 
 const root = resolve(import.meta.dirname, '..')
+validateNativeDevelopmentEnvironment(process.env)
 const cli = resolve(root, 'node_modules/@tauri-apps/cli/tauri.js')
 if (!existsSync(cli)) {
   console.error('[ultron] Tauri CLI is missing. Run npm ci first.')

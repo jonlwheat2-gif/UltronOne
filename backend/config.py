@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .runtime_security import (
     DEFAULT_ALLOWED_ORIGINS,
@@ -15,11 +16,51 @@ DATA_DIR = Path(os.getenv("ULTRON_DATA_DIR", str(ROOT_DIR / "data"))).expanduser
 DB_PATH = Path(os.getenv("ULTRON_DB_PATH", str(DATA_DIR / "ultron.db"))).expanduser().resolve()
 WORKSPACE_DIR = Path(os.getenv("ULTRON_WORKSPACE_DIR", str(ROOT_DIR / "workspace"))).expanduser().resolve()
 
-HOST = os.getenv("ULTRON_HOST", "127.0.0.1")
-PORT = int(os.getenv("ULTRON_PORT", "8765"))
+HOST = os.getenv("ULTRON_HOST", "127.0.0.1").strip() or "127.0.0.1"
+
+
+def _integer(name: str, default: int) -> int:
+    raw = os.getenv(name, str(default)).strip()
+    if not raw:
+        return default
+    try:
+        if not raw.isascii() or not raw.isdigit():
+            raise ValueError("Port must contain ASCII digits only")
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer from 1 to 65535") from exc
+    if not 1 <= value <= 65535:
+        raise RuntimeError(f"{name} must be an integer from 1 to 65535")
+    return value
+
+
+def _boolean(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be one of: 1, 0, true, false, yes, no, on, off")
+
+
+def _timezone() -> str:
+    value = os.getenv("ULTRON_TIMEZONE", "America/Chicago").strip() or "America/Chicago"
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise RuntimeError(f"ULTRON_TIMEZONE is not a valid IANA timezone: {value}") from exc
+    return value
+
+
+PORT = _integer("ULTRON_PORT", 8765)
+VITE_PORT = _integer("ULTRON_VITE_PORT", 5173)
+VITE_PREVIEW_PORT = _integer("ULTRON_VITE_PREVIEW_PORT", 4173)
+TIMEZONE = _timezone()
 API_TOKEN = os.getenv("ULTRON_API_TOKEN", "").strip()
-NATIVE_SHELL = os.getenv("ULTRON_NATIVE_SHELL", "").strip().lower() in {"1", "true", "yes"}
-TIMEZONE = os.getenv("ULTRON_TIMEZONE", "America/Chicago")
+NATIVE_SHELL = _boolean("ULTRON_NATIVE_SHELL")
 ALLOWED_HOSTS = frozenset(
     host.strip().lower() for host in os.getenv("ULTRON_ALLOWED_HOSTS", "").split(",") if host.strip()
 )
@@ -35,7 +76,7 @@ try:
         raise ValueError("ULTRON_ALLOWED_HOSTS contains an invalid hostname.")
 except ValueError as exc:
     raise RuntimeError(str(exc)) from exc
-API_DOCS = os.getenv("ULTRON_API_DOCS", "").strip().lower() in {"1", "true", "yes"}
+API_DOCS = _boolean("ULTRON_API_DOCS")
 
 DEFAULT_SETTINGS: dict[str, object] = {
     "active_provider": "demo",
@@ -55,9 +96,11 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "voice_reply_rate": 1.0,
     "voice_reply_pitch": 1.0,
     "provider_failover": False,
-    # Automatic preserves the original agent loop. Plan-first is an explicit
-    # local automation choice and is never enabled by an imported file.
+    # Automatic preserves the original agent loop. Approval automation choices
+    # are local-only and are never enabled by an imported file.
     "tool_approval_mode": "automatic",
+    # Additive per-tool review opt-ins; these can never bypass plan-first mode.
+    "tool_approval_required": [],
     # Local routing choices are settings data, not portable automation policy.
     "provider_policies": {},
     "provider_route_order": [],

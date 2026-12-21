@@ -18,6 +18,12 @@ os.environ["ULTRON_MASTER_KEY"] = ""
 os.environ["ULTRON_NATIVE_SHELL"] = ""
 os.environ["ULTRON_CORS_ORIGINS"] = "http://localhost:5173,http://tauri.localhost"
 os.environ["ULTRON_TIMEZONE"] = "America/Chicago"
+os.environ["ULTRON_HOST"] = "127.0.0.1"
+os.environ["ULTRON_PORT"] = "8765"
+os.environ["ULTRON_VITE_PORT"] = "5173"
+os.environ["ULTRON_VITE_PREVIEW_PORT"] = "4173"
+os.environ["ULTRON_ALLOWED_HOSTS"] = ""
+os.environ["ULTRON_API_DOCS"] = ""
 
 from backend.main import app  # noqa: E402
 

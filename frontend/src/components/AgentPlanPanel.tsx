@@ -22,10 +22,13 @@ export default function AgentPlanPanel({ plan, busy, onReview }: AgentPlanPanelP
     <section className="agent-plan-panel message-enter" aria-label="Tool plan approval">
       <div className="agent-plan-panel__heading">
         <span className="agent-plan-panel__icon"><ShieldCheck size={19} /></span>
-        <div><div className="eyebrow">PLAN-FIRST · NOTHING IN THIS BATCH HAS RUN</div><h3>Review the exact tool plan</h3></div>
+        <div><div className="eyebrow">APPROVAL REQUIRED · NOTHING IN THIS BATCH HAS RUN</div><h3>Review the exact tool plan</h3></div>
         <span className="agent-plan-panel__count">{plan.call_count} call{plan.call_count === 1 ? '' : 's'}</span>
       </div>
       {plan.summary && <p className="agent-plan-panel__summary">{plan.summary}</p>}
+      {plan.review_reasons?.length > 0 && <ul className="agent-plan-panel__reasons" aria-label="Approval reasons">
+        {plan.review_reasons.map(reason => <li key={reason}>{reason}</li>)}
+      </ul>}
       <ol className="agent-plan-panel__calls">
         {plan.calls.map((call, index) => (
           <li key={`${call.id}-${index}`}>

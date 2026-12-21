@@ -47,7 +47,7 @@ const settings: Settings = {
   proactive_suggestions: false, voice_replies: false, voice_push_to_talk: false,
   voice_input_language: 'en-US', voice_reply_voice: '', voice_reply_rate: 1,
   voice_reply_pitch: 1, provider_failover: false, tool_approval_mode: 'plan_first',
-  session_retention_days: 0, memory_retention_days: 0,
+  tool_approval_required: [], session_retention_days: 0, memory_retention_days: 0,
 }
 const stats: Stats = {
   memory: { memories: 0, suppressions: 0, connections: 0, latest: null, trusted: 0, pending: 0, quarantined: 0, unknown: 0, recall_policy: 'trusted_only' },
@@ -61,7 +61,8 @@ const plan: AgentPlan = {
     id: 'call-one', name: 'record', arguments: { value: 'original' },
     digest: 'b'.repeat(64), category: 'local_write', description: 'Record an exact value.',
   }],
-  call_count: 1, summary: 'I prepared one exact call.', skill: null, allowed_tools: null,
+  call_count: 1, summary: 'I prepared one exact call.', review_reasons: ['Global plan-first'],
+  skill: null, allowed_tools: null,
   created_at: '2026-12-18T00:00:00+00:00', expires_at: '2026-12-18T00:05:00+00:00',
   expires_in_seconds: 300, decided_at: null,
 }

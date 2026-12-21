@@ -27,6 +27,7 @@ import type {
   ProviderRouting,
   ProviderUsageSummary,
   Reminder,
+  RuntimeConfiguration,
   Session,
   Settings,
   Stats,
@@ -109,6 +110,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 export const api = {
   health: () => request<{ status: string; version: string }>('/health'),
+  runtimeConfiguration: () => request<RuntimeConfiguration>('/runtime-configuration'),
   sessions: () => request<{ sessions: Session[] }>('/sessions'),
   createSession: (title?: string) => request<{ session: Session }>('/sessions', json('POST', { title })),
   deleteSession: (id: string) => request<{ deleted: boolean }>(`/sessions/${id}`, json('DELETE')),
