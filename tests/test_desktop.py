@@ -21,8 +21,8 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert len(FEATURES) == 91
     assert len({item["id"] for item in FEATURES}) == 91
     assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 27
-    assert sum(item["status"] == "planned" for item in FEATURES) == 53
+    assert sum(item["status"] == "partial" for item in FEATURES) == 28
+    assert sum(item["status"] == "planned" for item in FEATURES) == 52
     assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
     configuration = next(item for item in FEATURES if item["id"] == "runtime-configuration")
     assert configuration["status"] == "partial"
@@ -76,6 +76,10 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     assert network["available"] is True
     assert network["approval_required"] is True
     assert network["enabled"] is False
+    git_sentinel = next(item for item in browser["features"] if item["id"] == "git-sentinel")
+    assert git_sentinel["status"] == "partial"
+    assert git_sentinel["approval_required"] is True
+    assert git_sentinel["controllable"] == git_sentinel["available"]
 
 
 def test_feature_gates_and_system_telemetry(client: TestClient, native_shell: None) -> None:

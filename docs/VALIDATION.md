@@ -2,7 +2,30 @@
 
 This document records executed checks and explicit limits. It is not a feature-parity or release-readiness claim.
 
-## Current run-lifecycle and history increment
+## Current read-only Git Sentinel increment
+
+This increment is **partial**. It adds fixed-root, explicit, on-demand Git metadata inspection; it does not add repository search/explanation, patch or test execution, apply/commit controls, fetching, or full upstream parity. Schema and neutral export remain **v8**. The only persisted new state is the existing Desktop feature opt-in; reports remain in React memory and are not sent to a model by this panel.
+
+### Passed in this Linux environment
+
+Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, using the project `.venv` and locked frontend dependencies.
+
+- `.venv/bin/python -m pytest -q`: **276 backend tests passed**. Fourteen new regressions use real temporary repositories and fake process/HTTP boundaries to cover metadata-only results, unchanged file hashes/mtimes, local/included/global helper suppression, hostile environment removal, argument-list/no-shell execution, mutation-subcommand exclusion, status/diff/branch/commit caps, unborn and detached HEADs, tab/CR subject escaping, commit-record injection refusal, malformed parsers, invalid UTF-8/overlong fields, timeout/kill, output limits, raw-error redaction, plain-directory versus missing-Git errors, typed approval, availability-loss revocation, and post-read opt-out enforcement. One Starlette deprecation warning remains.
+- `cd frontend && npm test -- --run`: **86 frontend tests passed in 15 Vitest files**. Six new GitInspectorPanel jsdom regressions cover no polling or inspection on opt-in, explicit refresh, text-safe rendering, list/filter warnings, opt-out/unavailability clearing, stale in-flight response invalidation, duplicate-read prevention, and stale-result removal on failure.
+- `npm --prefix frontend run build`: TypeScript and Vite passed; **1,862 modules** transformed with main and HUD entries.
+- `npm run lint`, `.venv/bin/python -m compileall -q backend tests runtime_entry.py scripts`, and `git diff --check` passed.
+- A fixed-root smoke against this checkout verified `DEFAULT_REPOSITORY_ROOT`, parsed five recent commits, returned a clean diff-check, preserved before/after porcelain status and `.git/index` SHA-256, and included no absolute root in the JSON report.
+- Catalog assertions pass at **91 entries = 11 ready / 28 partial / 52 planned**. `git-sentinel` moved from planned to partial only after these gates; no remote CI result is claimed for this local checkpoint.
+
+### Behavior and explicit boundaries
+
+- `GET /api/desktop/git-inspection` has no repository-path, command, or body parameters. The root is the resolved project root containing `backend/`; the route requires exact typed `ENABLE GIT INSPECTION` approval and each report requires a separate button request. Consent is checked again after the read, so opting out during inspection suppresses the completed report. There is no polling or agent-tool registration. Losing Git or the fixed root directory returns 503 and revokes the saved opt-in so later availability does not silently re-arm it. A plain/non-worktree root returns **409**, missing Git/root **503**, timeout **504**, output/field limit **413**, and malformed output **422**, all with generic messages rather than raw Git errors or absolute paths.
+- Every child uses an argument list with `shell=False`, fixed cwd, closed stdin, a five-second default timeout, and bounded stdout/stderr readers. The default stdout cap is 256 KiB per command; stderr is capped separately. Status returns at most 200 entries, diff numstat 100, local branches 50, and recent commits five. List truncation is flagged with totals. Invalid UTF-8 or a UTF-8 field over 240 characters fails the report rather than silently truncating it; control characters are visibly escaped. Commit records are NUL-delimited and cross-checked against a bounded `rev-list` ID sequence to reject delimiter injection.
+- Optional locks, pagers, fsmonitor, external diff, textconv, and signature display are disabled. Global/system Git config and injected Git config/environment helpers are ignored or removed. Included local config is enumerated, up to 32 filter drivers are bounded, and their clean/smudge/process/required settings are overridden before status/diff. Real-repository markers verify that the tested local, included, and global filter/pager/fsmonitor/external-diff helpers do not execute and that file hashes/mtimes, including `.git`, remain unchanged. Filter-dependent status/diff statistics can nevertheless differ from a normal Git invocation, and the report discloses the disabled-driver count. This is not a sandbox against a malicious Git executable or a hostile OS account.
+- Results contain branch/HEAD metadata, relative status paths and codes, line-count/binary numstat, a clean/issues-found diff-check state, local branch names, and recent commit IDs/subjects. They contain no absolute repository root, file contents, raw patch, raw diff-check output, or raw Git error. The commands are separate reads, not an atomic snapshot. Untracked files appear in status but not HEAD diff numstat. A packaged fixed root without a readable worktree cannot be replaced through the UI.
+- No fetch, remote, commit, patch, apply, test, reset, checkout, clean, or other mutation command is exposed. Repository map/search/explain, sandbox test execution, temporary-worktree patch proposal, and explicit apply/commit approval remain separate roadmap work. No real-browser E2E, native WebView, Windows Git matrix, interactive installer, malicious-Git-executable test, or remote CI run was performed locally. Existing provider choice/BYOK, digest-bound approvals, recurrence, declarative skills, Pilot safeguards, and run-history privacy/failure semantics remain regression boundaries.
+
+## Earlier run-lifecycle and history increment
 
 This increment is **partial**. It adds process-local single-flight session admission and a bounded, metadata-only history read model over the existing `runs` and `events` tables. Schema and neutral export remain **v8**. It does not add automatic tool retries, timeout policy, durable approval resumption, or a cross-process write lock.
 

@@ -23,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { api } from '../api'
+import GitInspectorPanel from '../components/GitInspectorPanel'
 import NetworkInventoryPanel from '../components/NetworkInventoryPanel'
 import PilotPanel from '../components/PilotPanel'
 import ReminderRecurrenceFields from '../components/ReminderRecurrenceFields'
@@ -53,6 +54,7 @@ const nextHourLocal = () => {
 
 const FEATURE_APPROVAL_PHRASES: Record<string, string> = {
   'network-auditor': 'ENABLE NETWORK INVENTORY',
+  'git-sentinel': 'ENABLE GIT INSPECTION',
   pilot: 'ENABLE PILOT INSPECTION',
 }
 
@@ -377,6 +379,8 @@ export default function DesktopPage({ dataVersion, onDataChange, notify }: Deskt
       {status && <PilotPanel status={status.pilot} enabled={featureEnabled('pilot')} available={featureControllable('pilot')} onChanged={load} notify={notify} />}
 
       <NetworkInventoryPanel enabled={featureEnabled('network-auditor')} available={featureControllable('network-auditor')} busy={inventoryBusy} onBusyChange={setInventoryBusy} notify={notify} />
+
+      <GitInspectorPanel enabled={featureEnabled('git-sentinel')} available={featureControllable('git-sentinel')} onAvailabilityLost={() => void load()} />
 
       <section className="panel feature-catalog-panel">
         <div className="panel-heading"><div><div className="eyebrow">TWO-PROJECT FEATURE PARITY</div><h3>Complete capability catalog</h3></div><span className="count-badge">{features.length} / {counts.total}</span></div>

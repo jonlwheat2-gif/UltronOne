@@ -7,14 +7,16 @@ from typing import Any
 
 from ..database import Database, utc_now
 from .catalog import FEATURES, FEATURE_MAP
+from .git_inspector import GitInspector
 from .pilot import PilotService
 from .pilot_execution import PilotExecutionService
 from .pilot_safety import PilotError
 
 # Only controls backed by real implementation in this pass may be toggled.
-CONTROLLABLE_NATIVE = {"system-monitor", "open-app", "weather-report", "reminder", "quick-timer", "network-auditor", "pilot"}
+CONTROLLABLE_NATIVE = {"system-monitor", "open-app", "weather-report", "reminder", "quick-timer", "network-auditor", "git-sentinel", "pilot"}
 FEATURE_APPROVAL_PHRASES = {
     "network-auditor": "ENABLE NETWORK INVENTORY",
+    "git-sentinel": "ENABLE GIT INSPECTION",
     "pilot": "ENABLE PILOT INSPECTION",
 }
 
@@ -25,8 +27,10 @@ class DesktopService:
         db: Database,
         pilot_service: PilotService | None = None,
         execution_service: PilotExecutionService | None = None,
+        git_inspector: GitInspector | None = None,
     ) -> None:
         self.db = db
+        self.git = git_inspector or GitInspector()
         self.pilot = pilot_service or PilotService()
         self.pilot_executions = execution_service or PilotExecutionService(db, self.pilot)
         self.pilot_executions.idle_handler = self.stop_pilot
@@ -49,6 +53,8 @@ class DesktopService:
             return True
         if feature["id"] in {"system-monitor", "network-auditor"}:
             return importlib.util.find_spec("psutil") is not None
+        if feature["id"] == "git-sentinel":
+            return self.git.available()
         if feature["id"] == "open-app":
             return platform.system() == "Windows"
         if feature["id"] == "pilot":
@@ -71,6 +77,11 @@ class DesktopService:
         result = []
         for feature in FEATURES:
             available = self._dependency_ready(feature, native_shell)
+            if feature["id"] == "git-sentinel" and not available and stored.get(feature["id"]):
+                # Losing Git or the fixed root directory revokes the old opt-in
+                # rather than silently re-arming it if availability returns.
+                self._store_feature_enabled(feature["id"], False)
+                stored[feature["id"]] = False
             controllable = feature["id"] in CONTROLLABLE_NATIVE and available
             enabled = stored.get(feature["id"], bool(feature["default_enabled"]))
             if not available and feature["runtime"] != "core":
@@ -127,6 +138,13 @@ class DesktopService:
 
     def is_enabled(self, feature_id: str, native_shell: bool = False) -> bool:
         return next(item for item in self.features(native_shell) if item["id"] == feature_id)["enabled"]
+
+    def git_inspection_opted_in(self) -> bool:
+        """Check saved consent without hiding the inspector's specific 503 error."""
+        return self._stored().get("git-sentinel", False)
+
+    def revoke_git_inspection(self) -> None:
+        self._store_feature_enabled("git-sentinel", False)
 
     def pilot_generation(self, native_shell: bool = False) -> int:
         """Authorize inspection only when no execution could be affected."""

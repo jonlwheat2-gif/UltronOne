@@ -639,6 +639,28 @@ export interface NetworkInventory {
   note: string
 }
 
+export interface GitInspection {
+  captured_at: string
+  branch: string | null
+  detached: boolean
+  has_commits: boolean
+  head: string | null
+  branches: string[]
+  branches_truncated: boolean
+  status: Array<{ code: string; path: string }>
+  status_total: number
+  status_truncated: boolean
+  diff: Array<{ additions: number | null; deletions: number | null; binary: boolean; path: string }>
+  diff_total: number
+  diff_truncated: boolean
+  diff_check: 'clean' | 'issues_found' | 'unavailable'
+  commits: Array<{ id: string; short_id: string; subject: string }>
+  filters_disabled: number
+  text_limit: number
+  read_only: true
+  note: string
+}
+
 export interface NativeRuntimeStatus {
   ready: boolean
   port: number
