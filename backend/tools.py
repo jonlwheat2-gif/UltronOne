@@ -231,9 +231,11 @@ class ToolRegistry:
             category="approved_skill",
         )
 
-    def deactivate(self, name: str) -> None:
+    def deactivate(self, name: str, proposal_id: str | None = None) -> None:
         tool = self._tools.get(name)
-        if tool and tool.dynamic:
+        if tool and tool.dynamic and (proposal_id is None or tool.proposal_id == proposal_id):
+            # A stale in-flight definition must not remove a newer approved
+            # binding that happens to use the same skill name.
             self._tools.pop(name, None)
 
     def deactivate_all_dynamic(self) -> None:
@@ -299,7 +301,7 @@ class ToolRegistry:
                 raise ToolError("Skill runtime is unavailable.")
             proposal = self.proposals.get(tool.proposal_id or "")
             if not proposal or proposal["status"] != "active":
-                self.deactivate(name)
+                self.deactivate(name, tool.proposal_id)
                 raise ToolError("This skill is no longer active.")
             # Hard enforcement at execution time, not just in the prompt.
             request = str(arguments.get("request") or "").strip()

@@ -104,7 +104,18 @@ Open **Settings → Configuration checklist**, or call authenticated `GET /api/r
 
 The endpoint uses the existing API-token dependency and Host/Origin middleware and returns `Cache-Control: no-store`. Frontend ports are values in the **backend process environment**, not live inspection of a separately launched Vite process. The endpoint **never returns API tokens, master keys, provider credentials, or key material**. It does not test provider connectivity, change configuration, create missing paths, rotate keys, or prove native/hardware health. Filesystem paths and allowlists are visible to the authenticated local user; protect that session accordingly.
 
-## Reminder recurrence (schema v7)
+## Declarative skill revisions (schema v8)
+
+Skill proposals remain declarative and review-gated; no generated Python, shell tool, or arbitrary file-write capability is added. Schema v8 adds nullable lineage/supersession metadata to the existing proposal rows. Migration assigns every pre-v8 row its own `lineage_id = id`, preserves its status and version, and creates a unique `(lineage_id, version)` index. It does not activate or deactivate a skill.
+
+- `POST /api/proposals/{id}/revisions` creates a new pending row. It requires `expected_version` for the inspected row and `expected_head_version` for the lineage; stale requests return HTTP 409. Editable fields are optional so omitting them restores the inspected older version as a new draft. Names are immutable within a lineage, one pending head is allowed, and a lineage retains at most 50 versions.
+- Creating or editing a revision does not change the live registry. Approving it revalidates the prompt and `SAFE_SKILL_TOOLS` allowlist, atomically marks the prior active row `superseded`, and then rebinds the dynamic tool to the new proposal ID. Rejection leaves any active version untouched. Execution still re-checks the bound row's active status and allowlist.
+- `POST /api/proposals/{id}/review` accepts an optional `expected_version` for compatibility with older local clients; the current UI always sends it. Archive accepts the same optional check. Restoring history is never direct activation: it creates another pending revision requiring review.
+- Export includes the retained proposal rows and lineage metadata. Import validates every proposal but deliberately ignores imported status, IDs, lineage, and supersession. Duplicate names collapse to one fresh pending root; active status and executable history are never restored. Existing import size/count limits and rollback behavior remain in force.
+
+This is version lifecycle support, not a dry-run execution engine. Captured test cases, automated change explanations, real-provider skill runs, and interactive/native certification remain backlog items.
+
+## Reminder recurrence (introduced in schema v7; retained in v8)
 
 Reminders and timers still use the existing Desktop feature gate and durable SQLite outbox. Schema v7 adds recurrence metadata and a monotonic `revision` to each row; migration leaves every pre-v7 row as `recurrence_type="none"` with revision 1. Creating a timer remains one-shot unless a caller explicitly edits it into a recurring rule.
 
