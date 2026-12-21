@@ -56,6 +56,19 @@ JOURNAL_FIELDS = {
     "runtime_restarted": {"error_kind", "authorization_resumed"},
 }
 
+# Damaged or older payloads must not turn fixed lifecycle facts into contrary
+# claims. These rules complement, rather than replace, the per-kind allowlist.
+JOURNAL_VALUE_RULES: dict[tuple[str, str], tuple[type, frozenset[Any]]] = {
+    ("run_started", "status"): (str, frozenset({"running"})),
+    ("approval_decided", "decision"): (
+        str, frozenset({"approved", "rejected", "expired", "cancelled"})
+    ),
+    ("provider_fallback", "before_tools"): (bool, frozenset({True})),
+    ("tool_completed", "status"): (str, frozenset({"completed", "error"})),
+    ("run_completed", "status"): (str, frozenset({"completed"})),
+    ("runtime_restarted", "authorization_resumed"): (bool, frozenset({False})),
+}
+
 RUN_COLUMNS = "id, session_id, status, provider, model, created_at, completed_at"
 
 
@@ -69,6 +82,14 @@ def _bounded_int(value: Any, maximum: int) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
         return None
     return value
+
+
+def _value_allowed(kind: str, key: str, value: Any) -> bool:
+    rule = JOURNAL_VALUE_RULES.get((kind, key))
+    if rule is None:
+        return True
+    expected_type, allowed = rule
+    return type(value) is expected_type and value in allowed
 
 
 class RunHistoryStore:
@@ -139,6 +160,11 @@ class RunHistoryStore:
         missing = JOURNAL_FIELDS[kind] - set(data)
         if missing:
             raise ValueError(f"Missing required {kind} journal fields: {sorted(missing)}")
+        invalid = sorted(
+            key for key, value in data.items() if not _value_allowed(kind, key, value)
+        )
+        if invalid:
+            raise ValueError(f"Invalid {kind} journal fields: {invalid}")
         payload = json.dumps(
             {"version": JOURNAL_VERSION, "kind": kind, "data": data},
             ensure_ascii=False,
@@ -219,10 +245,10 @@ class RunHistoryStore:
                     else:
                         value = [_bounded_text(item) for item in value[:8]]
                         value = [item for item in value if item is not None]
-                elif key == "status" and kind == "tool_completed":
-                    value = value if value in {"completed", "error"} else None
                 else:
                     value = _bounded_text(value, 200 if key in {"provider", "model", "tool"} else 32)
+                if value is not None and not _value_allowed(kind, key, value):
+                    value = None
                 if value is not None:
                     data[key] = value
             if JOURNAL_FIELDS[kind] - set(data):

@@ -1180,7 +1180,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .run-history-layout { display: grid; grid-template-columns: minmax(280px, .72fr) minmax(0, 1.28fr); gap: 16px; align-items: start; }
 .run-history-list-panel, .run-history-detail-panel { min-width: 0; padding: 17px; }
 .run-history-list-panel { position: sticky; top: 0; }
-.run-history-filters { margin-bottom: 12px; }
+.run-history-filters { margin-bottom: 8px; }
+.run-history-filter-note { margin: 0 0 12px; color: var(--faint); font-size: 9px; line-height: 1.5; }
 .run-history-list { display: grid; gap: 7px; max-height: 620px; overflow-y: auto; }
 .run-history-item { display: grid; gap: 6px; width: 100%; padding: 11px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 255, 255, .012); color: var(--muted); text-align: left; }
 .run-history-item:hover, .run-history-item.is-selected { border-color: rgba(var(--accent-rgb), .35); background: rgba(var(--accent-rgb), .04); }

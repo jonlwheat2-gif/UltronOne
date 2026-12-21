@@ -58,13 +58,13 @@ function journalSummary(entry: AgentRunJournalEntry): string {
     case 'provider_fallback':
       return `${[data.provider, data.model].filter(Boolean).join(' · ') || 'Provider metadata omitted'} · before tools: ${data.before_tools ? 'yes' : 'not recorded'}`
     case 'tool_started':
-      return `${data.tool || 'Unknown tool'} · outcome pending`
+      return `${data.tool || 'Unknown tool'} · start recorded; finish not implied`
     case 'tool_completed':
       return `${data.tool || 'Unknown tool'} · ${data.status || 'status not recorded'}`
     case 'cancel_requested':
       return `Source: ${data.source || 'not recorded'}`
     case 'run_completed':
-      return 'Terminal status: completed'
+      return `Terminal status: ${data.status || 'not recorded'}`
     case 'run_cancelled':
       return `Reason: ${data.reason || 'cancelled'}`
     case 'run_failed':
@@ -174,13 +174,14 @@ export default function RunsPage({ dataVersion, activeRun, notify }: RunsPagePro
             <div><span className="eyebrow">LOCAL RUNS</span><h3>Latest activity</h3></div>
             <History size={17} />
           </div>
-          <div className="filter-tabs run-history-filters" aria-label="Filter runs">
+          <div className="filter-tabs run-history-filters" role="group" aria-label="Filter current page by status">
             {(['all', 'active', 'finished'] as RunFilter[]).map((value) => (
               <button key={value} className={filter === value ? 'is-active' : ''} aria-pressed={filter === value} onClick={() => setFilter(value)}>
                 {value === 'all' ? 'All' : value === 'active' ? 'Active' : 'Finished'}
               </button>
             ))}
           </div>
+          <p className="run-history-filter-note">Status filters apply only to the current 25-run page; pagination totals include all runs.</p>
 
           {loading && <div className="loading-state" role="status">Loading run history…</div>}
           {loadError && <div className="run-history-error" role="alert">{loadError}</div>}
@@ -242,7 +243,7 @@ export default function RunsPage({ dataVersion, activeRun, notify }: RunsPagePro
                 <div><dt>Error category</dt><dd>{detail.run.error_kind || 'Not recorded'} · raw error omitted</dd></div>
               </dl>
 
-              {!detail.journal_available && <div className="run-history-notice"><Clock3 size={15} /><p><strong>No lifecycle journal for this older run.</strong> Only its existing run-row metadata is available; no events have been fabricated.</p></div>}
+              {!detail.journal_available && <div className="run-history-notice"><Clock3 size={15} /><p><strong>No readable lifecycle journal.</strong> Only existing run-row metadata is available; no events have been fabricated. This can reflect an older run, retention pruning, or missing best-effort journal writes.</p></div>}
               {detail.journal_truncated && <div className="run-history-notice run-history-notice--warning"><AlertTriangle size={15} /><p>Retention limits may have removed older entries. Tool counts may be incomplete.</p></div>}
               {detail.invalid_journal_entries > 0 && <div className="run-history-notice run-history-notice--warning"><AlertTriangle size={15} /><p>{detail.invalid_journal_entries} unreadable journal entr{detail.invalid_journal_entries === 1 ? 'y was' : 'ies were'} omitted.</p></div>}
               {unknownTools.length > 0 && <div className="run-history-notice run-history-notice--warning"><AlertTriangle size={15} /><p><strong>Outcome unknown:</strong> {unknownTools.map((tool) => tool.name).join(', ')} started without a retained finish. Inspect the conversation before any manual action; no automatic retry is available.</p></div>}

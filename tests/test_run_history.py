@@ -216,13 +216,71 @@ def test_history_pagination_validation_and_tool_outcome_accounting(tmp_path) -> 
     assert stopped["tools"][0]["outcome_unknown"] == 1
 
 
-def test_journal_writer_rejects_unknown_kinds_and_validates_limits(tmp_path) -> None:
+def test_journal_writer_and_reader_reject_invalid_facts_and_limits(tmp_path) -> None:
     db, session_id = make_db(tmp_path)
     store = RunHistoryStore(db)
+    add_run(db, "run", session_id)
     with pytest.raises(ValueError, match="Unknown run journal kind"):
         store.record("run", session_id, "raw_error", error_kind="private")
     with pytest.raises(ValueError, match="Missing required"):
         store.record("run", session_id, "tool_started")
+    with pytest.raises(ValueError, match="Invalid run_completed"):
+        store.record("run", session_id, "run_completed", status="failed")
+    with pytest.raises(ValueError, match="Invalid run_started"):
+        store.record("run", session_id, "run_started", status="completed")
+    with pytest.raises(ValueError, match="Invalid approval_decided"):
+        store.record(
+            "run", session_id, "approval_decided", decision="maybe", call_count=1
+        )
+    with pytest.raises(ValueError, match="Invalid provider_fallback"):
+        store.record(
+            "run", session_id, "provider_fallback",
+            provider="fake", model="fake", before_tools=False,
+        )
+    with pytest.raises(ValueError, match="Invalid tool_completed"):
+        store.record("run", session_id, "tool_completed", tool="record", status="unknown")
+    with pytest.raises(ValueError, match="Invalid runtime_restarted"):
+        store.record(
+            "run", session_id, "runtime_restarted",
+            error_kind="restart", authorization_resumed=True,
+        )
+
+    invalid_payloads = [
+        {"version": 1, "kind": "run_completed", "data": {"status": "failed"}},
+        {"version": 1, "kind": "run_started", "data": {"status": "completed"}},
+        {
+            "version": 1,
+            "kind": "approval_decided",
+            "data": {"decision": "maybe", "call_count": 1},
+        },
+        {
+            "version": 1,
+            "kind": "provider_fallback",
+            "data": {"provider": "fake", "model": "fake", "before_tools": False},
+        },
+        {
+            "version": 1,
+            "kind": "tool_completed",
+            "data": {"tool": "record", "status": "unknown"},
+        },
+        {
+            "version": 1,
+            "kind": "runtime_restarted",
+            "data": {"error_kind": "restart", "authorization_resumed": True},
+        },
+    ]
+    for payload in invalid_payloads:
+        db.add_event(
+            JOURNAL_TYPE, "untrusted contradictory fact", json.dumps(payload),
+            run_id="run", session_id=session_id,
+        )
+    detail = store.detail("run")
+    assert detail is not None
+    assert detail["journal"] == []
+    assert detail["invalid_journal_entries"] == len(invalid_payloads)
+    assert detail["journal_available"] is True
+    assert detail["counts_complete"] is False
+
     with pytest.raises(ValueError):
         RunHistoryStore(db, journal_limit=0)
     with pytest.raises(ValueError):

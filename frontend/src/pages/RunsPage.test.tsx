@@ -138,6 +138,8 @@ describe('RunsPage metadata-only history', () => {
     renderPage()
 
     expect(await screen.findByText('Exact tool plan awaiting approval')).toBeInTheDocument()
+    expect(screen.getByText(/record · start recorded; finish not implied/)).toBeInTheDocument()
+    expect(screen.queryByText(/outcome pending/)).not.toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'Tool event counts' })).toBeInTheDocument()
     expect(screen.getByText(/Outcome unknown:/)).toBeInTheDocument()
     expect(screen.queryByText(/raw-error-secret/)).not.toBeInTheDocument()
@@ -151,7 +153,8 @@ describe('RunsPage metadata-only history', () => {
     vi.mocked(api.agentRunHistory).mockResolvedValue(makeDetail(finishedRun))
     renderPage()
 
-    expect(await screen.findByText(/No lifecycle journal for this older run/)).toBeInTheDocument()
+    expect(await screen.findByText(/No readable lifecycle journal/)).toBeInTheDocument()
+    expect(screen.getByText(/older run, retention pruning, or missing best-effort journal writes/)).toBeInTheDocument()
     expect(screen.getByText('No readable journal entries.')).toBeInTheDocument()
     expect(screen.getByText(/Tool counts are unavailable because no readable lifecycle journal/)).toBeInTheDocument()
     expect(screen.queryByText('Run started')).not.toBeInTheDocument()
@@ -172,8 +175,11 @@ describe('RunsPage metadata-only history', () => {
     expect(screen.getByText(/Counts have a known retention or readability gap/)).toBeInTheDocument()
   })
 
-  it('filters the bounded page and requests the next offset', async () => {
+  it('filters only the bounded page and requests the next offset', async () => {
     renderPage()
+    expect(screen.getByRole('group', { name: 'Filter current page by status' })).toBeInTheDocument()
+    expect(screen.getByText(/Status filters apply only to the current 25-run page/)).toBeInTheDocument()
+    expect(screen.getByText(/pagination totals include all runs/)).toBeInTheDocument()
     const activeButton = await screen.findByRole('button', { name: /Inspect run run-active/ })
     const finishedButton = screen.getByRole('button', { name: /Inspect run run-finished/ })
 

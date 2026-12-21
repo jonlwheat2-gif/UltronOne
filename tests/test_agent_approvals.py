@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import sqlite3
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -100,6 +102,31 @@ def isolated_runtime(
     )
     tools.get("record").category = "local_write"
     return runtime, db, tools, adapter, executed, session_id
+
+
+def inject_journal_write_failures(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail only journal inserts while leaving authoritative run writes usable."""
+    real_transaction = db.transaction
+
+    class JournalFailureConnection:
+        def __init__(self, connection) -> None:
+            self.connection = connection
+
+        def execute(self, sql, params=()):
+            if (
+                "INSERT INTO events" in sql
+                and len(params) > 2
+                and params[2] == "run_journal"
+            ):
+                raise sqlite3.OperationalError("Injected run_journal storage failure")
+            return self.connection.execute(sql, params)
+
+    @contextmanager
+    def transaction():
+        with real_transaction() as connection:
+            yield JournalFailureConnection(connection)
+
+    monkeypatch.setattr(db, "transaction", transaction)
 
 
 async def next_event(queue: asyncio.Queue, event_type: str) -> dict:
@@ -748,6 +775,90 @@ async def test_cancel_during_tool_marks_outcome_unknown_without_retry(
     assert detail["tools"][0]["started"] == 1
     assert detail["tools"][0]["outcome_unknown"] == 1
     assert "cancel-in-tool" not in json.dumps(detail)
+
+
+@pytest.mark.asyncio
+async def test_journal_storage_failure_does_not_change_approval_or_execution(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response("approved-without-journal"), ModelResponse(content="Finished.")],
+    )
+    inject_journal_write_failures(db, monkeypatch)
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(event):
+        await queue.put(event)
+
+    runtime.start(session_id, "Record despite journal failure", emit, run_id="run-journal-failure")
+    task = runtime.active_tasks["run-journal-failure"]
+    pending = await next_event(queue, "plan_pending")
+    approved = runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    result = await asyncio.wait_for(task, timeout=2)
+
+    assert approved["status"] == "approved"
+    assert result["status"] == "completed"
+    assert result["content"] == "Finished."
+    assert executed == [{"value": "approved-without-journal"}]
+    assert len(adapter.calls) == 2
+    assert db.query_one("SELECT status FROM runs WHERE id = 'run-journal-failure'")["status"] == "completed"
+    assert db.query_one("SELECT COUNT(*) AS count FROM events WHERE type = 'run_journal'")["count"] == 0
+    detail = runtime.run_history_detail("run-journal-failure")
+    assert detail is not None
+    assert detail["journal_available"] is False
+    assert detail["counts_complete"] is False
+    assert "approved-without-journal" not in json.dumps(detail)
+
+
+@pytest.mark.asyncio
+async def test_journal_storage_failure_does_not_change_cancellation_or_retry_policy(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, db, tools, adapter, executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [recording_response("cancel-without-journal"), ModelResponse(content="Must not be requested.")],
+    )
+    inject_journal_write_failures(db, monkeypatch)
+    queue: asyncio.Queue = asyncio.Queue()
+    tool_started = asyncio.Event()
+
+    async def emit(event):
+        await queue.put(event)
+
+    async def blocking_record(arguments, context):
+        executed.append(copy.deepcopy(arguments))
+        tool_started.set()
+        await asyncio.Event().wait()
+
+    definition = tools.get("record")
+    assert definition is not None
+    definition.handler = blocking_record
+    runtime.start(session_id, "Cancel despite journal failure", emit, run_id="run-cancel-journal-failure")
+    task = runtime.active_tasks["run-cancel-journal-failure"]
+    pending = await next_event(queue, "plan_pending")
+    runtime.review_plan(pending["plan"]["id"], pending["plan"]["digest"], True)
+    await asyncio.wait_for(tool_started.wait(), timeout=2)
+
+    assert await runtime.cancel("run-cancel-journal-failure") is True
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result["status"] == "cancelled"
+    assert executed == [{"value": "cancel-without-journal"}]
+    assert len(adapter.calls) == 1
+    assert db.query_one(
+        "SELECT status FROM runs WHERE id = 'run-cancel-journal-failure'"
+    )["status"] == "cancelled"
+    assert db.query_one("SELECT COUNT(*) AS count FROM events WHERE type = 'run_journal'")["count"] == 0
+    detail = runtime.run_history_detail("run-cancel-journal-failure")
+    assert detail is not None
+    assert detail["journal"] == []
+    assert detail["tools"] == []
+    assert detail["counts_complete"] is False
+    assert "cancel-without-journal" not in json.dumps(detail)
 
 
 @pytest.mark.asyncio
