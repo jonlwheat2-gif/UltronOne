@@ -3,7 +3,6 @@
   "productName": "ULTRON ONE",
   "version": "0.1.0",
   "identifier": "one.ultron.desktop",
-  "publisher": "ULTRON ONE contributors",
   "build": {
     "frontendDist": "../frontend/dist",
     "devUrl": "http://localhost:5173",
@@ -34,6 +33,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "ULTRON ONE contributors",
     "targets": ["msi", "nsis"],
     "createUpdaterArtifacts": false,
     "resources": {
@@ -63,8 +63,7 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English"],
-        "displayLanguageSelector": false,
-        "createDesktopShortcut": "prompt"
+        "displayLanguageSelector": false
       }
     }
   }
