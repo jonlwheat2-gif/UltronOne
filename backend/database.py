@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS memory_proposal_targets (
 
 CREATE TABLE IF NOT EXISTS proposals (
     id TEXT PRIMARY KEY,
+    lineage_id TEXT,
     name TEXT NOT NULL,
     description TEXT NOT NULL,
     instructions TEXT NOT NULL,
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS proposals (
     status TEXT NOT NULL DEFAULT 'pending',
     source TEXT NOT NULL DEFAULT 'manual',
     version INTEGER NOT NULL DEFAULT 1,
+    supersedes_id TEXT,
+    superseded_by_id TEXT,
     created_at TEXT NOT NULL,
     reviewed_at TEXT
 );
@@ -348,6 +351,27 @@ class Database:
                 for name, definition in recurrence_columns:
                     if name not in reminder_columns:
                         conn.execute(f"ALTER TABLE reminders ADD COLUMN {name} {definition}")
+            if version < 8:
+                # v8 adds append-only declarative-skill lineage metadata. Old
+                # rows become independent version-1 roots; no status or live
+                # registry authorization is inferred or changed.
+                proposal_columns = {row["name"] for row in conn.execute("PRAGMA table_info(proposals)")}
+                for name, definition in (
+                    ("lineage_id", "TEXT"),
+                    ("supersedes_id", "TEXT"),
+                    ("superseded_by_id", "TEXT"),
+                ):
+                    if name not in proposal_columns:
+                        conn.execute(f"ALTER TABLE proposals ADD COLUMN {name} {definition}")
+                conn.execute(
+                    "UPDATE proposals SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''"
+                )
+            # This index is created after ALTER for legacy databases; putting
+            # it in the static schema would fail before the new columns exist.
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_lineage_version "
+                "ON proposals(lineage_id, version)"
+            )
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for migration in range(1, SCHEMA_VERSION + 1):

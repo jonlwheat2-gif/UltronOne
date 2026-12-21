@@ -43,7 +43,7 @@ def test_schema_six_migrates_legacy_columns_and_preserves_data(tmp_path) -> None
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 7
+    assert db.query_one("PRAGMA user_version")[0] == 8
     memory = db.query_one("SELECT * FROM memories WHERE id = 'legacy-memory'")
     assert memory["content"] == "Legacy retained fact"
     assert memory["last_used_at"] == memory["created_at"]
@@ -53,7 +53,7 @@ def test_schema_six_migrates_legacy_columns_and_preserves_data(tmp_path) -> None
     assert MemoryStore(db).recall("Legacy retained") == []
     provider_columns = {row["name"] for row in db.query("PRAGMA table_info(providers)")}
     assert "allow_private_network" in provider_columns
-    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
+    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
     assert db.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
 
 
@@ -64,14 +64,14 @@ def test_schema_five_to_current_adds_pilot_log_and_recurrence_and_preserves_data
         "INSERT INTO sessions(id, title, created_at, updated_at) VALUES ('kept', 'Kept session', '2026-01-01', '2026-01-01')"
     )
     db.execute("DROP TABLE pilot_action_log")
-    db.execute("DELETE FROM schema_migrations WHERE version IN (6, 7)")
+    db.execute("DELETE FROM schema_migrations WHERE version IN (6, 7, 8)")
     db.execute("PRAGMA user_version = 5")
 
     reopened = Database(path)
-    assert reopened.query_one("PRAGMA user_version")[0] == 7
+    assert reopened.query_one("PRAGMA user_version")[0] == 8
     assert reopened.query_one("SELECT title FROM sessions WHERE id = 'kept'")[0] == "Kept session"
     assert reopened.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
-    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
+    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
 
 
 def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tmp_path) -> None:
@@ -97,7 +97,7 @@ def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tm
 
     db = Database(path)
     row = db.query_one("SELECT * FROM reminders WHERE id = 'old-reminder'")
-    assert db.query_one("PRAGMA user_version")[0] == 7
+    assert db.query_one("PRAGMA user_version")[0] == 8
     assert row["title"] == "Keep one shot"
     assert row["recurrence_type"] == "none"
     assert row["recurrence_interval"] == 1
@@ -106,7 +106,49 @@ def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tm
     assert row["recurrence_wall_time"] == ""
     assert row["revision"] == 1
     assert row["last_acknowledged_at"] is None
-    assert {item["version"] for item in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
+    assert {item["version"] for item in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
+
+
+def test_schema_seven_to_eight_preserves_existing_skill_as_lineage_root(tmp_path) -> None:
+    path = tmp_path / "version-seven-skills.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE proposals (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            instructions TEXT NOT NULL,
+            allowed_tools TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'pending',
+            source TEXT NOT NULL DEFAULT 'manual',
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            reviewed_at TEXT
+        );
+        INSERT INTO proposals(id, name, description, instructions, allowed_tools, status, source, version, created_at, reviewed_at)
+        VALUES ('legacy-skill', 'legacy_skill', 'Legacy reviewed skill description.',
+                'Use only the approved local context and state uncertainty in the answer.',
+                '["memory_search"]', 'active', 'manual', 1,
+                '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+        PRAGMA user_version = 7;
+        """
+    )
+    conn.close()
+
+    db = Database(path)
+    row = db.query_one("SELECT * FROM proposals WHERE id = 'legacy-skill'")
+    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert row["status"] == "active"
+    assert row["version"] == 1
+    assert row["lineage_id"] == "legacy-skill"
+    assert row["supersedes_id"] is None
+    assert row["superseded_by_id"] is None
+    assert row["reviewed_at"] == "2026-01-01T00:00:00+00:00"
+    assert db.query_one("SELECT COUNT(*) AS count FROM proposals")["count"] == 1
+    reopened = Database(path)
+    assert reopened.query_one("SELECT lineage_id FROM proposals WHERE id = 'legacy-skill'")[0] == "legacy-skill"
+    assert {item["version"] for item in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
 
 
 def test_corrupt_database_is_never_overwritten(tmp_path) -> None:
@@ -225,7 +267,7 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
         assert db.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"] == 0
     assert db.get_settings()["active_provider"] == "demo"
     assert db.get_settings()["memory_retention_days"] == 0
-    assert db.query_one("PRAGMA user_version")[0] == 7
+    assert db.query_one("PRAGMA user_version")[0] == 8
 
 
 def test_file_backed_credential_key_rotation_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,6 +330,6 @@ def test_retention_settings_validation_and_export_version(client: TestClient) ->
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["retention_removed"] == {"sessions": 0, "memories": 0}
     exported = client.get("/api/export").json()
-    assert exported["schema_version"] == 7
+    assert exported["schema_version"] == 8
     assert "pilot_action_log" not in exported
     assert "pilot_action_logs" not in exported

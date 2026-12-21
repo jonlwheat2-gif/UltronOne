@@ -233,13 +233,16 @@ export interface MemoryGraph {
 
 export interface Proposal {
   id: string
+  lineage_id: string
   name: string
   description: string
   instructions: string
   allowed_tools: string[]
-  status: 'pending' | 'active' | 'rejected' | 'archived'
+  status: 'pending' | 'active' | 'rejected' | 'archived' | 'superseded'
   source: 'agent' | 'manual'
   version: number
+  supersedes_id: string | null
+  superseded_by_id: string | null
   created_at: string
   reviewed_at: string | null
 }
@@ -333,7 +336,7 @@ export interface Stats {
     unknown: number
     recall_policy: string
   }
-  proposals: { pending: number; active: number; rejected: number; archived: number }
+  proposals: { pending: number; active: number; rejected: number; archived: number; superseded?: number }
   capabilities: number
   sessions: number
   runs: Record<string, number>

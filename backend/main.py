@@ -48,7 +48,7 @@ from .desktop.reminders import ReminderService
 from .desktop.service import DesktopService
 from .desktop.system import open_application, processes, snapshot
 from .desktop.weather import forecast
-from .evolution import ProposalStore, validate_proposal
+from .evolution import ProposalConflictError, ProposalStore, validate_proposal
 from .memory import MemoryStore, MemorySuppressedError, document_revision, memory_content_hash
 from .memory_curation import MemoryCurator
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_local_only_target, validate_outbound_url
@@ -199,6 +199,22 @@ class ProposalPayload(BaseModel):
 
 class ReviewPayload(BaseModel):
     approve: bool
+    # Optional for compatibility with older local clients; the current UI
+    # always sends it so a stale review cannot approve a different revision.
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class ProposalRevisionPayload(BaseModel):
+    expected_version: int = Field(ge=1)
+    expected_head_version: int = Field(ge=1)
+    name: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=600)
+    instructions: str | None = Field(default=None, max_length=12_000)
+    allowed_tools: list[str] | None = Field(default=None, max_length=8)
+
+
+class ProposalArchivePayload(BaseModel):
+    expected_version: int | None = Field(default=None, ge=1)
 
 
 class PlanReviewPayload(BaseModel):
@@ -1464,26 +1480,62 @@ async def create_proposal(payload: ProposalPayload) -> dict[str, Any]:
     return {"proposal": proposal}
 
 
+@router.post("/proposals/{proposal_id}/revisions", status_code=201)
+async def revise_proposal(proposal_id: str, payload: ProposalRevisionPayload) -> dict[str, Any]:
+    try:
+        proposal = proposals.revise(
+            proposal_id,
+            expected_version=payload.expected_version,
+            expected_head_version=payload.expected_head_version,
+            name=payload.name,
+            description=payload.description,
+            instructions=payload.instructions,
+            allowed_tools=payload.allowed_tools,
+            source="manual",
+        )
+    except ProposalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    event = db.add_event(
+        "proposal_revised",
+        f"Skill revision drafted · {proposal['name']} v{proposal['version']}",
+        "Pending review; the currently approved version remains unchanged.",
+    )
+    await manager.broadcast({"type": "proposal_created", "proposal": proposal})
+    await manager.broadcast({"type": "activity", "event": event})
+    return {"proposal": proposal}
+
+
 @router.post("/proposals/{proposal_id}/review")
 async def review_proposal(proposal_id: str, payload: ReviewPayload) -> dict[str, Any]:
     try:
-        proposal = proposals.review(proposal_id, payload.approve)
+        proposal = proposals.review(proposal_id, payload.approve, payload.expected_version)
+    except ProposalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    title = f"Skill activated · {proposal['name']}" if payload.approve else f"Proposal rejected · {proposal['name']}"
-    event = db.add_event("proposal_reviewed", title, "Hot-loaded into the tool registry." if payload.approve else "No capability was activated.")
+    title = f"Skill activated · {proposal['name']} v{proposal['version']}" if payload.approve else f"Proposal rejected · {proposal['name']} v{proposal['version']}"
+    event = db.add_event("proposal_reviewed", title, "Hot-loaded into the tool registry; the prior version is retained as superseded." if payload.approve else "No capability was activated; any prior active version remains unchanged.")
     await manager.broadcast({"type": "proposal_reviewed", "proposal": proposal})
     await manager.broadcast({"type": "activity", "event": event})
     return {"proposal": proposal}
 
 
 @router.post("/proposals/{proposal_id}/archive")
-async def archive_proposal(proposal_id: str) -> dict[str, Any]:
+async def archive_proposal(
+    proposal_id: str,
+    payload: ProposalArchivePayload | None = Body(default=None),
+) -> dict[str, Any]:
     try:
-        proposal = proposals.archive(proposal_id)
+        proposal = proposals.archive(proposal_id, payload.expected_version if payload else None)
+    except ProposalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    event = db.add_event("proposal_reviewed", f"Skill archived · {proposal['name']} v{proposal['version']}", "The selected revision was removed from the active registry if it was live; history is retained.")
     await manager.broadcast({"type": "proposal_reviewed", "proposal": proposal})
+    await manager.broadcast({"type": "activity", "event": event})
     return {"proposal": proposal}
 
 
