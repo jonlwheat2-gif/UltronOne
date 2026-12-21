@@ -22,6 +22,12 @@ Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, using the project `.
 - Export carries retained lineage rows. Import validates content but ignores imported IDs, status, lineage, and supersession; duplicate names collapse to one fresh pending root. Import rollback and full-reset paths remain covered by the existing suite.
 - No dry-run skill execution, captured test-case runner, automated change explanation, real external provider request, real-browser E2E, native WebView session, Windows hardware test, or interactive installer test was performed for this increment. No remote CI result is claimed for this slice at this local checkpoint. Generated Python, shell access, arbitrary file writes, and self-approval remain excluded.
 
+### Remote CI evidence for code head `5a61dc6`
+
+- Linux run **50904983571**, job **157134750563**, completed successfully in **1m10s**. Setup, Python/Node audits, Ruff, backend tests, frontend tests, and TypeScript/Vite production build passed; failure-only diagnostics were skipped.
+- Windows run **50904983543**, job **157134750506**, completed successfully in **8m3s**. Rust compilation, lint/tests/frontend build, packaged-sidecar smoke, unsigned MSI/NSIS packaging, and artifact upload passed. Artifact **17483985659**, `ultron-one-windows-unsigned`, was **83,844,073 bytes** and unexpired at inspection.
+- These results apply to code head `5a61dc686ab9ad7bafb4fa6ca54dac87e409ef4e`, not to any later documentation-only head. They are remote build/package evidence, not interactive installation, native WebView, real-provider, hardware, or dry-run skill certification.
+
 ## Earlier configuration, launcher, and recurring-reminder increment
 
 This increment is **partial**. It fixes concrete configuration defects found by comparing both references with the live Ultron One tree: launcher host/port overrides were discarded, Vite proxy ports were fixed, preview origins/ports were not aligned, packaged CLI listener validation could differ from the Uvicorn listener, and no consolidated non-secret effective-configuration diagnostic existed. It also adds schema-v7 explicit elapsed-interval and local daily/weekly reminder recurrence while preserving the durable due outbox and explicit acknowledgment. It does not implement the much larger reference-feature backlog, arbitrary cron/workflows, generated OS scripts, or autonomous scheduled prompts.
