@@ -33,6 +33,7 @@ export interface AgentPlan {
   calls: AgentPlanCall[]
   call_count: number
   summary: string
+  review_reasons: string[]
   skill: string | null
   allowed_tools: string[] | null
   created_at: string
@@ -271,8 +272,43 @@ export interface Settings {
   voice_reply_pitch: number
   provider_failover: boolean
   tool_approval_mode: 'automatic' | 'plan_first'
+  tool_approval_required: string[]
   session_retention_days: number
   memory_retention_days: number
+}
+
+export interface RuntimeConfigurationCheck {
+  id: string
+  label: string
+  status: 'ready' | 'attention' | 'info'
+  detail: string
+}
+
+export interface RuntimeConfiguration {
+  listener: { host: string; port: number; loopback: boolean }
+  frontend: { development_port: number; preview_port: number }
+  storage: {
+    data_dir: string
+    database_path: string
+    workspace_dir: string
+    schema_version: number
+  }
+  security: {
+    api_token_configured: boolean
+    master_key_source: 'environment' | 'local_file' | 'missing'
+    allowed_hosts: string[]
+    cors_origins: string[]
+    api_docs_enabled: boolean
+  }
+  runtime: {
+    native_shell: boolean
+    timezone: string
+    active_provider: string
+    provider_failover: boolean
+    configured_provider_count: number
+  }
+  checks: RuntimeConfigurationCheck[]
+  note: string
 }
 
 export interface ActivityEvent {

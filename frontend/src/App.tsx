@@ -55,7 +55,7 @@ const emptySettings: Settings = {
   persona: 'Calm, precise, quietly ambitious.', timezone: 'America/Chicago',
   auto_memory: false, memory_curation: false, memory_retrieval: true, self_evolution: true,
   proactive_suggestions: false, voice_replies: false, provider_failover: false,
-  tool_approval_mode: 'automatic',
+  tool_approval_mode: 'automatic', tool_approval_required: [],
   voice_push_to_talk: false, voice_input_language: 'en-US', voice_reply_voice: '',
   voice_reply_rate: 1, voice_reply_pitch: 1,
   session_retention_days: 0, memory_retention_days: 0,

@@ -57,6 +57,7 @@ from .providers import policy as provider_policy
 from .providers.capabilities import normalize_model_details
 from .providers.local_models import LocalModelError, inspect_local_runtime
 from .providers.telemetry import ProviderTelemetry
+from .runtime_config import build_runtime_configuration
 from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
 from .security import CredentialVault
 from .tools import ToolRegistry
@@ -81,6 +82,7 @@ BOOLEAN_SETTINGS = {"auto_memory", "memory_curation", "memory_retrieval", "self_
 STRING_SETTINGS = {"assistant_name", "user_name", "persona", "timezone", "active_provider", "voice_input_language", "voice_reply_voice", "tool_approval_mode"}
 INTEGER_SETTINGS = {"session_retention_days", "memory_retention_days"}
 FLOAT_SETTINGS = {"voice_reply_rate", "voice_reply_pitch"}
+LIST_SETTINGS = {"tool_approval_required"}
 RETENTION_SETTING_KEYS = {"session_retention_days", "memory_retention_days"}
 
 
@@ -590,6 +592,16 @@ async def health() -> dict[str, Any]:
         "pending_proposals": proposals.counts()["pending"],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/runtime-configuration")
+async def runtime_configuration() -> dict[str, Any]:
+    row = db.query_one("SELECT COUNT(*) AS count FROM providers")
+    return build_runtime_configuration(
+        db.get_settings(),
+        provider_count=int(row["count"]) if row else 0,
+        schema_version=SCHEMA_VERSION,
+    )
 
 
 @router.get("/providers")
@@ -1740,7 +1752,7 @@ async def get_settings() -> dict[str, Any]:
 
 @router.patch("/settings")
 async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS - INTEGER_SETTINGS - FLOAT_SETTINGS
+    unknown = set(values) - BOOLEAN_SETTINGS - STRING_SETTINGS - INTEGER_SETTINGS - FLOAT_SETTINGS - LIST_SETTINGS
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown settings: {', '.join(sorted(unknown))}")
     for key in FLOAT_SETTINGS & set(values):
@@ -1784,6 +1796,22 @@ async def update_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="Unknown IANA timezone.") from exc
     if "tool_approval_mode" in values and values["tool_approval_mode"] not in {"automatic", "plan_first"}:
         raise HTTPException(status_code=400, detail="Tool approval mode must be 'automatic' or 'plan_first'.")
+    if "tool_approval_required" in values:
+        required = values["tool_approval_required"]
+        if (
+            not isinstance(required, list)
+            or len(required) > 32
+            or any(not isinstance(name, str) or not name for name in required)
+        ):
+            raise HTTPException(status_code=400, detail="Tool approval required must be a list of at most 32 tool names.")
+        if len(set(required)) != len(required):
+            raise HTTPException(status_code=400, detail="Tool approval required cannot contain duplicate tools.")
+        known_names = {item["name"] for item in tools.capabilities()}
+        known_names.update(row["name"] for row in db.query("SELECT name FROM proposals"))
+        unknown_names = sorted(set(required) - known_names)
+        if unknown_names:
+            raise HTTPException(status_code=400, detail=f"Unknown tools in approval policy: {', '.join(unknown_names)}")
+        values["tool_approval_required"] = sorted(required)
     if "active_provider" in values:
         selected = values["active_provider"]
         if selected != "demo" and not db.query_one("SELECT id FROM providers WHERE id = ?", (selected,)):
@@ -1848,7 +1876,8 @@ async def export_data() -> dict[str, Any]:
         "proposals": proposals.list(),
         "settings": {
             key: value for key, value in db.get_settings().items()
-            if key not in provider_policy.ROUTING_SETTINGS and key != "tool_approval_mode"
+            if key not in provider_policy.ROUTING_SETTINGS
+            and key not in {"tool_approval_mode", "tool_approval_required"}
         },
         "providers": [
             {
@@ -1858,7 +1887,7 @@ async def export_data() -> dict[str, Any]:
             }
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys, the credential encryption key, local routing/failover policy, graph edges, desktop feature switches, and Pilot action logs are intentionally excluded and remain local-only. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
+        "note": "Provider API keys, the credential encryption key, local routing/failover policy, global/per-tool approval automation, graph edges, desktop feature switches, and Pilot action logs are intentionally excluded and remain local-only. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
     }
 
 

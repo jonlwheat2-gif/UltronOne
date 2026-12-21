@@ -8,6 +8,10 @@ from urllib.parse import urlparse
 DEFAULT_ALLOWED_ORIGINS = frozenset({
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://[::1]:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://[::1]:4173",
     "http://tauri.localhost",
     "https://tauri.localhost",
 })

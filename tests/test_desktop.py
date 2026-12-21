@@ -16,12 +16,15 @@ from backend.desktop.weather import forecast
 
 
 def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert len(FEATURES) == 90
-    assert len({item["id"] for item in FEATURES}) == 90
+    assert len(FEATURES) == 91
+    assert len({item["id"] for item in FEATURES}) == 91
     assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 26
+    assert sum(item["status"] == "partial" for item in FEATURES) == 27
     assert sum(item["status"] == "planned" for item in FEATURES) == 53
     assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
+    configuration = next(item for item in FEATURES if item["id"] == "runtime-configuration")
+    assert configuration["status"] == "partial"
+    assert configuration["approval_required"] is False
     approvals = next(item for item in FEATURES if item["id"] == "agent-approvals")
     assert approvals["status"] == "partial"
     assert approvals["approval_required"] is True
@@ -33,6 +36,9 @@ def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: 
     floating = next(item for item in browser["features"] if item["id"] == "floating-orb")
     assert floating["available"] is False
     assert floating["controllable"] is False
+    runtime_feature = next(item for item in browser["features"] if item["id"] == "runtime-configuration")
+    assert runtime_feature["available"] is True
+    assert runtime_feature["controllable"] is False
 
     monkeypatch.setattr(main, "NATIVE_SHELL", True)
     response = client.get("/api/desktop/status")

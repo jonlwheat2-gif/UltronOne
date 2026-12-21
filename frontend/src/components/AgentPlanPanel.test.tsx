@@ -22,6 +22,7 @@ function plan(overrides: Partial<AgentPlan> = {}): AgentPlan {
     }],
     call_count: 1,
     summary: 'I prepared one exact call.',
+    review_reasons: ['Per-tool review: record'],
     skill: null,
     allowed_tools: null,
     created_at: '2026-12-18T00:00:00+00:00',
@@ -44,6 +45,7 @@ describe('AgentPlanPanel', () => {
     expect(screen.getByLabelText('record arguments')).toHaveTextContent('"enabled": true')
     expect(screen.getByText('LOCAL WRITE')).toBeInTheDocument()
     expect(screen.getByText(item.digest)).toBeInTheDocument()
+    expect(screen.getByLabelText('Approval reasons')).toHaveTextContent('Per-tool review: record')
     expect(screen.getByText(/NOTHING IN THIS BATCH HAS RUN/i)).toBeInTheDocument()
     expect(onReview).not.toHaveBeenCalled()
   })

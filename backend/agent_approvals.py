@@ -141,6 +141,7 @@ class PlanApprovalStore:
         allowed_tools: set[str] | None,
         skill_name: str | None,
         summary: str = "",
+        review_reasons: list[str] | None = None,
     ) -> dict[str, Any]:
         if not 1 <= len(calls) <= MAX_PLAN_CALLS:
             raise PlanConflictError(f"A tool plan must contain 1–{MAX_PLAN_CALLS} calls.")
@@ -154,14 +155,16 @@ class PlanApprovalStore:
             _canonical(raw_calls)
         except (TypeError, ValueError, OverflowError) as exc:
             raise PlanConflictError("Tool calls must contain finite JSON values.") from exc
+        reasons = [str(item)[:200] for item in (review_reasons or [])][:16]
         plan_digest = _digest({
-            "version": 1,
+            "version": 2,
             "kind": "ultron-tool-plan",
             "run_id": run_id,
             "session_id": session_id,
             "calls": raw_calls,
             "allowed_tools": sorted(allowed_tools) if allowed_tools is not None else None,
             "skill": skill_name,
+            "review_reasons": reasons,
         })
         plan_id = uuid.uuid4().hex
         now = _now()
@@ -184,6 +187,7 @@ class PlanApprovalStore:
             "calls": public_calls,
             "call_count": len(public_calls),
             "summary": str(summary or "")[:4000],
+            "review_reasons": reasons,
             "skill": skill_name,
             "allowed_tools": sorted(allowed_tools) if allowed_tools is not None else None,
             "created_at": now,
