@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import backend.providers.local_models as local_models
 from backend.network import OutboundTarget
 from backend.providers.local_models import (
+    MAX_JSON_DEPTH,
     MAX_RESPONSE_BYTES,
     LocalModelError,
     inspect_local_runtime,
@@ -271,8 +272,13 @@ async def test_response_size_status_and_json_errors_are_honest() -> None:
         await local_models._read_json(FakeResponse({"models": []}, status_code=302))
     with pytest.raises(LocalModelError, match="invalid JSON"):
         await local_models._read_json(FakeResponse(b"not-json"))
-    with pytest.raises(LocalModelError, match="invalid JSON"):
-        await local_models._read_json(FakeResponse(b"[" * 2000 + b"]" * 2000))
+    for depth in (MAX_JSON_DEPTH + 1, 2000):
+        with pytest.raises(LocalModelError, match="invalid JSON"):
+            await local_models._read_json(FakeResponse(b"[" * depth + b"]" * depth))
+    bracket_text = "[" * (MAX_JSON_DEPTH + 1)
+    assert await local_models._read_json(FakeResponse(
+        json.dumps({"models": [], "note": bracket_text}).encode(),
+    )) == {"models": [], "note": bracket_text}
 
 
 @pytest.mark.asyncio

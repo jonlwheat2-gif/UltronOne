@@ -63,10 +63,12 @@ jobs:
           $buildExitCode = $LASTEXITCODE
           Write-Output "Installer build exit code: $buildExitCode"
           if ($buildExitCode -ne 0) {
-            # Keep the useful tail in one annotation; GitHub drops annotations
-            # after ten errors in a step, and the complete log is uploaded below.
-            $diagnostic = (Get-Content -Path installer-diagnostics/installer-build.log -Tail 120 | Out-String).TrimEnd()
-            $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            # Keep the annotation below GitHub's message-size limit as well as
+            # its ten-annotation limit; the complete log is uploaded below.
+            $diagnostic = Get-Content -Path installer-diagnostics/installer-build.log -Tail 24 |
+              ForEach-Object { if ($_.Length -gt 120) { $_.Substring(0, 120) } else { $_ } } |
+              Out-String
+            $diagnostic = $diagnostic.TrimEnd().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error title=Installer build::npm run tauri:build exited $buildExitCode%0A$diagnostic"
           }
           exit $buildExitCode
