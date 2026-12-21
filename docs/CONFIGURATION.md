@@ -104,6 +104,49 @@ Open **Settings → Configuration checklist**, or call authenticated `GET /api/r
 
 The endpoint uses the existing API-token dependency and Host/Origin middleware and returns `Cache-Control: no-store`. Frontend ports are values in the **backend process environment**, not live inspection of a separately launched Vite process. The endpoint **never returns API tokens, master keys, provider credentials, or key material**. It does not test provider connectivity, change configuration, create missing paths, rotate keys, or prove native/hardware health. Filesystem paths and allowlists are visible to the authenticated local user; protect that session accordingly.
 
+## Reminder recurrence (schema v7)
+
+Reminders and timers still use the existing Desktop feature gate and durable SQLite outbox. Schema v7 adds recurrence metadata and a monotonic `revision` to each row; migration leaves every pre-v7 row as `recurrence_type="none"` with revision 1. Creating a timer remains one-shot unless a caller explicitly edits it into a recurring rule.
+
+`POST /api/desktop/reminders` accepts an optional rule alongside `title`, `due_at`, and `kind`:
+
+```json
+{
+  "title": "Call Mom",
+  "due_at": "2026-12-19T18:00",
+  "recurrence": {
+    "type": "daily",
+    "interval": 1,
+    "unit": "days",
+    "timezone": "America/Chicago"
+  }
+}
+```
+
+The browser sends recurring `datetime-local` values as rule-local wall time plus this zone; one-shot forms continue to send an ISO instant. API clients may send an aware ISO instant instead. A naive API datetime is interpreted in the recurrence zone, and the backend validates that the resulting instant is in the future and no more than five years away.
+
+| Rule | Meaning | Bounds |
+|---|---|---|
+| `none` | One-shot reminder/timer | Default; interval is normalized to 1 |
+| `interval` + `minutes` | Fixed elapsed minutes, preserving the UTC phase | 1–10,080 |
+| `interval` + `hours` | Fixed elapsed hours | 1–168 |
+| `interval` + `days` | Fixed elapsed 24-hour days, not local calendar days | 1–365 |
+| `daily` | Every N local calendar days at the stored wall time | 1–365 |
+| `weekly` | Every N local calendar weeks at the stored wall time | 1–52 |
+
+For `daily`/`weekly`, `unit` is canonicalized to `days`/`weeks`; it cannot turn the rule into an elapsed interval. Unknown types, units, payload fields, booleans/floats/strings as intervals, numeric epoch due values, invalid IANA zones, and out-of-range values are rejected. Arbitrary cron expressions are not accepted.
+
+### Delivery, DST, and editing contract
+
+- There is one live row per series. A scheduled→due transition and its single activity insert commit together. Retries remain `due`, do not add activity, and do not advance the series.
+- Explicit acknowledgment is still required. One-shot acknowledgment changes the row to terminal `delivered`; recurring acknowledgment atomically changes the same row to `scheduled` at the first occurrence strictly after the acknowledgment time. Missed occurrences coalesce into that one transition—there is no catch-up burst. A concurrent loser cannot advance the row twice.
+- Fixed intervals calculate the next phase-aligned instant arithmetically. Daily/weekly rules preserve local wall time. Ambiguous fall-back times use the earlier instant; nonexistent spring-forward times shift forward by the gap (for example 02:30→03:30). The original wall time is stored separately so the following day can return to 02:30 rather than permanently drifting to 03:30.
+- Edit and snooze return the row to `scheduled` and re-anchor a changed due time/timezone. Title/frequency-only edits with the same due instant and zone retain the existing wall-time anchor. Cancel marks the series `cancelled`; delivered/cancelled rows cannot be acknowledged or snoozed. Every mutation increments `revision`, and the frontend rejects older queued events.
+- Recurrence does not create a model run, prompt, tool call, generated OS script, or new approval path. Acknowledgment remains available to drain the outbox even if the feature is later disabled. Browser/native notifications remain best-effort presentation hints, not acknowledgment.
+- Reminder/timer rows and their recurrence/acknowledgment metadata are **not included** in the current JSON export/import format. Use the local database backup procedure for those rows; do not assume a portable export restores a series.
+
+Real OS notification delivery, process sleep/wake, interactive browser/native rendering, and Windows hardware behavior remain unverified even though deterministic service, migration, route, concurrency, and jsdom tests exist.
+
 ## What the two reference projects do—and what Ultron One does not adopt
 
 A fresh static follow-up inspection covered OpenUltron `main` at `655b514d8ec42af41abf13d066d8156e2bfff2e7` and AbuZar/Ultron `main` at `1f16aa19e15e160fd434132c965aded489029a9d`. No reference application or risky action was executed, and no unresolved-license code/assets were copied.
@@ -111,15 +154,16 @@ A fresh static follow-up inspection covered OpenUltron `main` at `655b514d8ec42a
 | Reference finding | Ultron One disposition |
 |---|---|
 | OpenUltron uses `~/.openjarvis/config.toml`, `OPENJARVIS_HOME`/XDG path selection, `OPENJARVIS_CONFIG`, and `ultron init`/`ultron config`. | These paths, commands, and variables are **not read** here. Use the table above and the Settings checklist. A compatible TOML importer/editor is not implemented. |
-| OpenUltron has SQLite-backed `once`, `interval`, and `cron` scheduling with pause/resume/cancel tools. | Ultron One currently has persistent **one-shot** reminders/timers with edit/snooze/cancel and an acknowledged due outbox. Recurrence, timezone/DST series semantics, missed-run policy, and atomic concurrent recurrence behavior remain backlog; no autonomous scheduled prompt execution was added. |
+| OpenUltron has SQLite-backed `once`, `interval`, and `cron` scheduling with pause/resume/cancel tools. | Ultron One now has persistent one-shot reminders/timers plus explicit bounded elapsed-interval and local daily/weekly recurrence, with edit/snooze/cancel, DST/missed-run semantics, revisioned atomic acknowledgment, and an acknowledged due outbox. Arbitrary cron, pause/resume workflow tooling, generated OS scripts, and autonomous scheduled prompt execution are not adopted. |
 | AbuZar has `config/api_keys.json.example` and provider-specific fields in `memory/config_manager.py`; its example and manager do not use identical provider/model naming. | These JSON files and provider-specific key names are **not read** here. Do not assume reference provider keys work. Ultron One retains encrypted BYOK rather than adopting plaintext JSON credential storage. |
-| AbuZar reminders generate OS-scheduled scripts and its quick timer sleeps in a daemon thread. | Those one-shot mechanisms are not recurrence evidence and were not copied wholesale. Ultron One keeps its durable due outbox and explicit acknowledgment. Generated OS scripts and autonomous scheduled prompts remain excluded. |
+| AbuZar reminders generate OS-scheduled scripts and its quick timer sleeps in a daemon thread. | Those mechanisms were not copied wholesale. Ultron One keeps its durable due outbox, explicit acknowledgment, and bounded database-backed recurrence instead. Generated OS scripts and autonomous scheduled prompts remain excluded. |
 
 OpenUltron attribution remains under `licenses/`. AbuZar's README claims MIT, but its tree has no license file and GitHub reports no detected license; reuse remains unresolved.
 
 ## Still not configured or certified by this slice
 
-- Recurring reminders/workflows, connector OAuth, reference-specific configuration compatibility, and a general environment editor
+- Arbitrary cron/workflow scheduling, connector OAuth, reference-specific configuration compatibility, and a general environment editor
+- Real recurring-reminder sleep/wake, OS notification, interactive browser/native, and Windows hardware certification
 - OS credential stores and key-backend migration
 - Arbitrary native-development listener propagation
 - Real provider egress, browser E2E, native WebView, Windows hardware, installer, microphone, tray, notification, and Pilot certification

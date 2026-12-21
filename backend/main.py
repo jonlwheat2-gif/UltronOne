@@ -22,7 +22,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Req
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from docx import Document as WordDocument
 from pptx import Presentation
 from pypdf import PdfReader, apply_configuration
@@ -258,15 +258,51 @@ class WeatherPayload(BaseModel):
     location: str = Field(min_length=2, max_length=120)
 
 
+class ReminderRecurrencePayload(BaseModel):
+    # Do not silently discard misspelled rule fields or coerce booleans/floats
+    # into integers. The service remains authoritative for semantic bounds.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    type: str = Field(default="none", min_length=1, max_length=20)
+    interval: int = Field(default=1)
+    unit: str = Field(default="minutes", min_length=1, max_length=20)
+    timezone: str | None = Field(default=None, max_length=100)
+
+
+def _reminder_datetime_input(value: Any) -> Any:
+    """Accept ISO JSON strings (and internal datetimes), not numeric epochs."""
+    if not isinstance(value, (str, datetime)):
+        raise ValueError("due_at must be an ISO datetime string.")
+    return value
+
+
 class ReminderPayload(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200, strict=True)
     due_at: datetime
-    kind: str = "reminder"
+    kind: str = Field(default="reminder", strict=True)
+    recurrence: ReminderRecurrencePayload | None = None
+
+    @field_validator("due_at", mode="before")
+    @classmethod
+    def validate_due_at_input(cls, value: Any) -> Any:
+        return _reminder_datetime_input(value)
 
 
 class ReminderEditPayload(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200, strict=True)
     due_at: datetime
+    # Omission preserves the current rule. Send type="none" to make a
+    # recurring reminder one-shot; null is treated like omission for compatibility.
+    recurrence: ReminderRecurrencePayload | None = None
+
+    @field_validator("due_at", mode="before")
+    @classmethod
+    def validate_due_at_input(cls, value: Any) -> Any:
+        return _reminder_datetime_input(value)
 
 
 class ReminderSnoozePayload(BaseModel):
@@ -1674,7 +1710,12 @@ async def list_due_desktop_reminders() -> dict[str, Any]:
 async def create_desktop_reminder(payload: ReminderPayload, request: Request) -> dict[str, Any]:
     require_desktop_feature("reminder", native_requested(request))
     try:
-        item = reminders.create(payload.title, payload.due_at, payload.kind)
+        item = reminders.create(
+            payload.title,
+            payload.due_at,
+            payload.kind,
+            payload.recurrence.model_dump(exclude_unset=True) if payload.recurrence else None,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await manager.broadcast({"type": "reminders_changed", "reminder": item})
@@ -1688,7 +1729,12 @@ async def edit_desktop_reminder(reminder_id: str, payload: ReminderEditPayload, 
         raise HTTPException(status_code=404, detail="Reminder not found.")
     require_desktop_feature("quick-timer" if existing["kind"] == "timer" else "reminder", native_requested(request))
     try:
-        item = reminders.edit(reminder_id, payload.title, payload.due_at)
+        item = reminders.edit(
+            reminder_id,
+            payload.title,
+            payload.due_at,
+            payload.recurrence.model_dump(exclude_unset=True) if payload.recurrence else None,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if item is None:
@@ -1719,7 +1765,10 @@ async def acknowledge_desktop_reminder(reminder_id: str) -> dict[str, Any]:
     # the item became due, so a connected client can always drain the outbox.
     if reminders.get(reminder_id) is None:
         raise HTTPException(status_code=404, detail="Reminder not found.")
-    item = reminders.acknowledge(reminder_id)
+    try:
+        item = reminders.acknowledge(reminder_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=f"Reminder recurrence is invalid; edit or cancel it: {exc}") from exc
     if item is None:
         raise HTTPException(status_code=409, detail="Reminder is not awaiting delivery acknowledgment.")
     await manager.broadcast({"type": "reminders_changed", "reminder": item})
@@ -1741,8 +1790,9 @@ async def create_desktop_timer(payload: TimerPayload, request: Request) -> dict[
 async def cancel_desktop_reminder(reminder_id: str) -> dict[str, Any]:
     if not reminders.cancel(reminder_id):
         raise HTTPException(status_code=404, detail="Scheduled or due reminder not found.")
-    await manager.broadcast({"type": "reminders_changed", "reminder_id": reminder_id})
-    return {"cancelled": True, "id": reminder_id}
+    item = reminders.get(reminder_id)
+    await manager.broadcast({"type": "reminders_changed", "reminder": item})
+    return {"cancelled": True, "id": reminder_id, "reminder": item}
 
 
 @router.get("/settings")

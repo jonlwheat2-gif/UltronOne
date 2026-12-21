@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -172,7 +172,14 @@ CREATE TABLE IF NOT EXISTS reminders (
     kind TEXT NOT NULL DEFAULT 'reminder',
     due_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'scheduled'
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    recurrence_type TEXT NOT NULL DEFAULT 'none',
+    recurrence_interval INTEGER NOT NULL DEFAULT 1,
+    recurrence_unit TEXT NOT NULL DEFAULT 'minutes',
+    recurrence_timezone TEXT NOT NULL DEFAULT 'UTC',
+    recurrence_wall_time TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 1,
+    last_acknowledged_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
 
@@ -324,6 +331,23 @@ class Database:
                     "DELETE FROM pilot_action_log WHERE id NOT IN "
                     "(SELECT id FROM pilot_action_log ORDER BY id DESC LIMIT 5000)"
                 )
+            if version < 7:
+                # v7 adds explicit recurrence metadata and a monotonic revision
+                # to the existing durable outbox row. Existing rows remain
+                # one-shot; no schedule is inferred from an old due timestamp.
+                reminder_columns = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
+                recurrence_columns = (
+                    ("recurrence_type", "TEXT NOT NULL DEFAULT 'none'"),
+                    ("recurrence_interval", "INTEGER NOT NULL DEFAULT 1"),
+                    ("recurrence_unit", "TEXT NOT NULL DEFAULT 'minutes'"),
+                    ("recurrence_timezone", "TEXT NOT NULL DEFAULT 'UTC'"),
+                    ("recurrence_wall_time", "TEXT NOT NULL DEFAULT ''"),
+                    ("revision", "INTEGER NOT NULL DEFAULT 1"),
+                    ("last_acknowledged_at", "TEXT"),
+                )
+                for name, definition in recurrence_columns:
+                    if name not in reminder_columns:
+                        conn.execute(f"ALTER TABLE reminders ADD COLUMN {name} {definition}")
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for migration in range(1, SCHEMA_VERSION + 1):

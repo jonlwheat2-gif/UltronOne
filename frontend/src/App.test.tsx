@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { api } from './api'
-import type { AgentPlan, AgentRunStatus, Provider, Session, Settings, Stats } from './types'
+import type { AgentPlan, AgentRunStatus, Provider, Reminder, Session, Settings, Stats } from './types'
 
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>()
@@ -19,6 +19,10 @@ vi.mock('./api', async (importOriginal) => {
       stats: vi.fn(),
       events: vi.fn(),
       dueReminders: vi.fn(),
+      acknowledgeReminder: vi.fn(),
+      cancelReminder: vi.fn(),
+      snoozeReminder: vi.fn(),
+      editReminder: vi.fn(),
       messages: vi.fn(),
       agentPlans: vi.fn(),
       agentRun: vi.fn(),
@@ -65,6 +69,18 @@ const plan: AgentPlan = {
   skill: null, allowed_tools: null,
   created_at: '2026-12-18T00:00:00+00:00', expires_at: '2026-12-18T00:05:00+00:00',
   expires_in_seconds: 300, decided_at: null,
+}
+
+const recurringDue: Reminder = {
+  id: 'reminder-one', title: 'Stretch', kind: 'reminder',
+  due_at: '2026-12-19T18:00:00+00:00', created_at: '2026-12-19T17:00:00+00:00',
+  status: 'due', recurrence_type: 'interval', recurrence_interval: 5,
+  recurrence_unit: 'minutes', recurrence_timezone: 'UTC', revision: 2,
+  last_acknowledged_at: null,
+}
+const recurringNext: Reminder = {
+  ...recurringDue, status: 'scheduled', due_at: '2026-12-19T18:05:00+00:00',
+  revision: 3, last_acknowledged_at: '2026-12-19T18:00:00+00:00',
 }
 
 function runStatus(status: AgentRunStatus['run']['status'], currentPlan: AgentPlan | null): AgentRunStatus {
@@ -118,6 +134,10 @@ beforeEach(() => {
   vi.mocked(api.stats).mockResolvedValue(stats)
   vi.mocked(api.events).mockResolvedValue({ events: [] })
   vi.mocked(api.dueReminders).mockResolvedValue({ reminders: [], delivery: 'test' })
+  vi.mocked(api.acknowledgeReminder).mockResolvedValue({ reminder: recurringNext })
+  vi.mocked(api.cancelReminder).mockResolvedValue({ cancelled: true, id: recurringDue.id })
+  vi.mocked(api.snoozeReminder).mockResolvedValue({ reminder: recurringNext })
+  vi.mocked(api.editReminder).mockResolvedValue({ reminder: recurringNext })
   vi.mocked(api.messages).mockResolvedValue({ session, messages: [] })
   vi.mocked(api.agentPlans).mockResolvedValue({ plans: [], storage: 'process_local_expiring', note: 'test' })
   vi.mocked(api.agentRun).mockResolvedValue(runStatus('completed', null))
@@ -129,6 +149,100 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
+})
+
+describe('App recurring reminder reconciliation', () => {
+  it('presents a newer earlier occurrence when its edit event was missed', async () => {
+    const later = { ...recurringDue, title: 'Later occurrence', due_at: '2026-12-19T19:00:00+00:00', revision: 3 }
+    const earlier = { ...recurringDue, title: 'Earlier occurrence', due_at: '2026-12-19T18:30:00+00:00', revision: 4 }
+    let serverDue: Reminder[] = []
+    vi.mocked(api.dueReminders).mockImplementation(async () => ({ reminders: serverDue, delivery: 'test' }))
+    render(<App />)
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    const socket = sockets[0]
+
+    serverDue = [later]
+    emit(socket, { type: 'reminder_due', reminder: later })
+    expect(await screen.findByText('Reminder: Later occurrence')).toBeInTheDocument()
+    serverDue = [earlier]
+    emit(socket, { type: 'reminder_due', reminder: earlier })
+    expect(await screen.findByText('Reminder: Earlier occurrence')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Acknowledge & schedule next/i })).toBeInTheDocument()
+
+    emit(socket, { type: 'reminder_due', reminder: later })
+    expect(screen.getByText('Reminder: Earlier occurrence')).toBeInTheDocument()
+    expect(screen.queryByText('Reminder: Later occurrence')).not.toBeInTheDocument()
+  })
+
+  it('removes a due row after a confirmed legacy HTTP cancellation', async () => {
+    let serverDue: Reminder[] = []
+    vi.mocked(api.dueReminders).mockImplementation(async () => ({ reminders: serverDue, delivery: 'test' }))
+    render(<App />)
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    const socket = sockets[0]
+    serverDue = [recurringDue]
+    emit(socket, { type: 'reminder_due', reminder: recurringDue })
+    expect(await screen.findByRole('button', { name: /Acknowledge & schedule next/i })).toBeInTheDocument()
+
+    serverDue = []
+    fireEvent.click(screen.getByRole('button', { name: `Cancel ${recurringDue.title}` }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument())
+    expect(api.cancelReminder).toHaveBeenCalledWith(recurringDue.id)
+    emit(socket, { type: 'reminder_due', reminder: recurringDue })
+    expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument()
+  })
+
+  it('still applies an ID-only cancellation in a wholly legacy reminder stream', async () => {
+    const legacyDue = { ...recurringDue, revision: undefined } as unknown as Reminder
+    let serverDue: Reminder[] = [legacyDue]
+    vi.mocked(api.dueReminders).mockImplementation(async () => ({ reminders: serverDue, delivery: 'test' }))
+    render(<App />)
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    const socket = sockets[0]
+
+    emit(socket, { type: 'reminder_due', reminder: legacyDue })
+    expect(await screen.findByRole('button', { name: /Acknowledge & schedule next/i })).toBeInTheDocument()
+    serverDue = []
+    emit(socket, { type: 'reminders_changed', reminder_id: legacyDue.id })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument())
+
+    // A queued legacy retry cannot reopen the cancelled occurrence.
+    emit(socket, { type: 'reminder_due', reminder: legacyDue })
+    expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument()
+  })
+
+  it('keeps monotonic occurrences authoritative across retries and a delayed legacy cancellation', async () => {
+    let serverDue: Reminder[] = []
+    vi.mocked(api.dueReminders).mockImplementation(async () => ({ reminders: serverDue, delivery: 'test' }))
+    render(<App />)
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    const socket = sockets[0]
+
+    serverDue = [recurringDue]
+    emit(socket, { type: 'reminder_due', reminder: recurringDue })
+    expect(await screen.findByRole('button', { name: /Acknowledge & schedule next/i })).toBeInTheDocument()
+    // An identical retry is the same occurrence, not another notification.
+    emit(socket, { type: 'reminder_due', reminder: { ...recurringDue } })
+    expect(screen.getAllByText('Reminder: Stretch')).toHaveLength(1)
+
+    serverDue = []
+    fireEvent.click(screen.getByRole('button', { name: /Acknowledge & schedule next/i }))
+    expect(await screen.findByText(/Acknowledged\. Next occurrence:/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument())
+    expect(api.acknowledgeReminder).toHaveBeenCalledWith(recurringDue.id)
+
+    // A queued pre-acknowledgment event cannot reopen the old occurrence.
+    emit(socket, { type: 'reminder_due', reminder: recurringDue })
+    expect(screen.queryByRole('button', { name: /Acknowledge & schedule next/i })).not.toBeInTheDocument()
+
+    // This legacy event has no revision. It must not synthesize revision 4
+    // and block the real scheduled->due transition below.
+    emit(socket, { type: 'reminders_changed', reminder_id: recurringDue.id })
+    const nextDue = { ...recurringNext, status: 'due' as const, revision: 4 }
+    serverDue = [nextDue]
+    emit(socket, { type: 'reminder_due', reminder: nextDue })
+    expect(await screen.findByRole('button', { name: /Acknowledge & schedule next/i })).toBeInTheDocument()
+  })
 })
 
 describe('App agent-plan recovery', () => {

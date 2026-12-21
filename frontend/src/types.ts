@@ -503,6 +503,16 @@ export interface DesktopStatus {
   pilot: PilotStatus
 }
 
+export type ReminderRecurrenceType = 'none' | 'interval' | 'daily' | 'weekly'
+export type ReminderRecurrenceUnit = 'minutes' | 'hours' | 'days' | 'weeks'
+
+export interface ReminderRecurrenceInput {
+  type: ReminderRecurrenceType
+  interval: number
+  unit: ReminderRecurrenceUnit
+  timezone: string
+}
+
 export interface Reminder {
   id: string
   title: string
@@ -510,6 +520,12 @@ export interface Reminder {
   due_at: string
   created_at: string
   status: 'scheduled' | 'due' | 'delivered' | 'cancelled'
+  recurrence_type: ReminderRecurrenceType
+  recurrence_interval: number
+  recurrence_unit: ReminderRecurrenceUnit
+  recurrence_timezone: string
+  revision: number
+  last_acknowledged_at: string | null
 }
 
 export interface NetworkInventory {
