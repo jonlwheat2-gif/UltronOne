@@ -54,6 +54,7 @@ jobs:
       - name: Build and smoke-test packaged Python sidecar
         run: npm run build:sidecar
       - name: Build unsigned MSI and NSIS installers
+        id: installer-build
         shell: pwsh
         run: |
           $env:RUST_BACKTRACE = "1"
@@ -61,9 +62,16 @@ jobs:
           npm run tauri:build -- --bundles msi,nsis --verbose 2>&1 | Tee-Object -FilePath installer-diagnostics/installer-build.log
           $buildExitCode = $LASTEXITCODE
           Write-Output "Installer build exit code: $buildExitCode"
+          if ($buildExitCode -ne 0) {
+            # Keep the useful tail in one annotation; GitHub drops annotations
+            # after ten errors in a step, and the complete log is uploaded below.
+            $diagnostic = (Get-Content -Path installer-diagnostics/installer-build.log -Tail 120 | Out-String).TrimEnd()
+            $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Installer build::npm run tauri:build exited $buildExitCode%0A$diagnostic"
+          }
           exit $buildExitCode
       - name: Upload installer diagnostics on failure
-        if: failure()
+        if: failure() && steps.installer-build.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: ultron-one-windows-installer-diagnostics
