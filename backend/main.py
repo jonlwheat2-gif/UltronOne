@@ -42,6 +42,7 @@ from .config import (
 )
 from .data_lifecycle import DataLifecycle
 from .database import SCHEMA_VERSION, Database, utc_now
+from .desktop.git_inspector import GitInspectionError
 from .desktop.inventory import network_inventory
 from .desktop.pilot import PilotError
 from .desktop.reminders import ReminderService
@@ -1743,6 +1744,25 @@ async def desktop_network_inventory(request: Request, include_connections: bool 
     # Explicit user request only. The implementation observes local OS tables;
     # it never sends packets, performs DNS lookups, or scans remote targets.
     return await asyncio.to_thread(network_inventory, include_connections=include_connections)
+
+
+@router.get("/desktop/git-inspection")
+async def desktop_git_inspection() -> dict[str, Any]:
+    # Check saved consent without allowing the generic availability gate to
+    # hide the inspector's specific unavailable/not-a-repository response.
+    if not desktop.git_inspection_opted_in():
+        raise HTTPException(status_code=403, detail="Enable 'git-sentinel' in Desktop before using it.")
+    # The fixed-root inspector accepts no path or command from the client and
+    # returns metadata only. Every report requires a separate explicit request.
+    try:
+        report = await asyncio.to_thread(desktop.git.inspect)
+        if not desktop.git_inspection_opted_in():
+            raise HTTPException(status_code=403, detail="Enable 'git-sentinel' in Desktop before using it.")
+        return report
+    except GitInspectionError as exc:
+        if exc.kind == "unavailable":
+            desktop.revoke_git_inspection()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post("/desktop/open-app")
