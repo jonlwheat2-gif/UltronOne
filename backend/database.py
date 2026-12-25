@@ -14,7 +14,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -185,6 +185,58 @@ CREATE TABLE IF NOT EXISTS reminders (
     last_acknowledged_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    encrypted_config TEXT NOT NULL,
+    credential_hint TEXT NOT NULL DEFAULT '',
+    allow_private_network INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    connection_state TEXT NOT NULL DEFAULT 'disconnected',
+    last_error_kind TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_connected_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS mcp_tools (
+    server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    remote_name TEXT NOT NULL,
+    public_name TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    input_schema TEXT NOT NULL,
+    output_schema TEXT,
+    annotations TEXT NOT NULL DEFAULT '{}',
+    definition_digest TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    discovered_revision INTEGER NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    PRIMARY KEY(server_id, remote_name)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_tools_server ON mcp_tools(server_id, enabled);
+
+CREATE TABLE IF NOT EXISTS mcp_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id TEXT NOT NULL,
+    server_name TEXT NOT NULL,
+    event TEXT NOT NULL,
+    tool_name TEXT NOT NULL DEFAULT '',
+    remote_name TEXT NOT NULL DEFAULT '',
+    run_id TEXT,
+    session_id TEXT,
+    destination TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_audit(id DESC);
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_server ON mcp_audit(server_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -366,6 +418,11 @@ class Database:
                 conn.execute(
                     "UPDATE proposals SET lineage_id = id WHERE lineage_id IS NULL OR lineage_id = ''"
                 )
+            if version < 9:
+                # MCP authorization is never inferred from a legacy/imported
+                # row. Existing configuration remains inspectable but disabled.
+                conn.execute("UPDATE mcp_servers SET enabled = 0, connection_state = 'disconnected'")
+                conn.execute("UPDATE mcp_tools SET enabled = 0")
             # This index is created after ALTER for legacy databases; putting
             # it in the static schema would fail before the new columns exist.
             conn.execute(

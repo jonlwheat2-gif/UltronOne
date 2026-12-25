@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,9 +24,9 @@ from backend.data_lifecycle import DataLifecycle
 from backend.database import Database, utc_now
 from backend.evolution import ProposalStore
 from backend.memory import MemoryStore
-from backend.providers import ModelResponse, ProviderConfig, ProviderError
+from backend.providers import ModelResponse, ProviderConfig, ProviderError, adapter_for
 from backend.providers.base import ToolCall
-from backend.tools import ToolContext, ToolRegistry, object_schema
+from backend.tools import ToolContext, ToolDefinition, ToolRegistry, object_schema
 
 
 class SequenceAdapter:
@@ -1111,3 +1112,219 @@ def test_approval_policy_validation_and_import_neutrality(client: TestClient) ->
             "tool_approval_mode": original,
             "tool_approval_required": original_required,
         })
+
+
+def test_mcp_policy_binding_is_additive_and_builtin_digest_is_unchanged() -> None:
+    import hashlib
+
+    store = PlanApprovalStore()
+    calls = [{"id": "call-one", "name": "record", "arguments": {"value": "exact"}}]
+    builtin = store.create(
+        run_id="run-builtin",
+        session_id="session",
+        calls=calls,
+        tool_details={"record": {"category": "local_write", "description": "Record"}},
+        allowed_tools=None,
+        skill_name=None,
+    )
+    digest_payload = {
+        "version": 2,
+        "kind": "ultron-tool-plan",
+        "run_id": "run-builtin",
+        "session_id": "session",
+        "calls": calls,
+        "allowed_tools": None,
+        "skill": None,
+        "review_reasons": [],
+    }
+    canonical = json.dumps(
+        digest_payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"),
+    )
+    assert builtin["digest"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    assert "mcp_policy_bindings" not in digest_payload
+
+    external = store.create(
+        run_id="run-builtin",
+        session_id="session",
+        calls=calls,
+        tool_details={"record": {
+            "category": "mcp_external",
+            "description": "Remote",
+            "policy_digest": "a" * 64,
+            "egress": {"destination": "https://example.com"},
+        }},
+        allowed_tools=None,
+        skill_name=None,
+    )
+    assert external["digest"] != builtin["digest"]
+    assert external["calls"][0]["policy_digest"] == "a" * 64
+    assert external["calls"][0]["egress"] == {"destination": "https://example.com"}
+    assert external["calls"][0]["approval_required"] is True
+
+
+@pytest.mark.asyncio
+async def test_mcp_plan_uses_private_binding_and_revocation_blocks_approved_run(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def response(call_id: str, value: str) -> ModelResponse:
+        return ModelResponse(
+            content="I prepared an external call.",
+            tool_calls=[ToolCall(
+                id=call_id,
+                name="mcp_example_remote_1234567890",
+                arguments={"query": value},
+            )],
+        )
+
+    runtime, db, tools, adapter, _executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [
+            response("call-one", "original"),
+            ModelResponse(content="External run finished."),
+            response("call-two", "revoked"),
+            ModelResponse(content="This response must not be requested."),
+        ],
+        mode="automatic",
+    )
+    external_executed = []
+
+    async def external_handler(arguments, context):
+        external_executed.append((copy.deepcopy(arguments), context.policy_digest))
+        return {"echo": arguments["query"], "untrusted": True}
+
+    tools.register_external(ToolDefinition(
+        name="mcp_example_remote_1234567890",
+        description="Untrusted external test tool",
+        parameters=object_schema({"query": {"type": "string"}}, ["query"]),
+        handler=external_handler,
+        category="mcp_external",
+        source="mcp",
+        server_id="server-one",
+        remote_name="remote",
+        policy_digest="a" * 64,
+        approval_required=True,
+        egress={
+            "destination": "https://example.com",
+            "server_revision": 3,
+            "tool_revision": 2,
+            "data": "Exact arguments leave the local runtime.",
+            "response": "Untrusted remote data",
+        },
+    ))
+
+    first_queue: asyncio.Queue = asyncio.Queue()
+
+    async def first_emit(event):
+        await first_queue.put(event)
+
+    runtime.start(session_id, "Use the external tool", first_emit, run_id="run-mcp-original")
+    first_task = runtime.active_tasks["run-mcp-original"]
+    pending = await next_event(first_queue, "plan_pending")
+    plan = pending["plan"]
+    original_digest = plan["digest"]
+    assert plan["calls"][0]["policy_digest"] == "a" * 64
+    assert plan["calls"][0]["egress"]["destination"] == "https://example.com"
+    assert external_executed == []
+
+    # Public event data is not authoritative for arguments or policy.
+    plan["calls"][0]["arguments"]["query"] = "tampered"
+    plan["calls"][0]["policy_digest"] = "b" * 64
+    runtime.review_plan(plan["id"], original_digest, True)
+    first_result = await asyncio.wait_for(first_task, timeout=2)
+    assert first_result["status"] == "completed"
+    assert external_executed == [({"query": "original"}, "a" * 64)]
+    assert len(adapter.calls) == 2
+    assert "tampered" not in json.dumps(adapter.calls[1])
+
+    second_queue: asyncio.Queue = asyncio.Queue()
+
+    async def second_emit(event):
+        await second_queue.put(event)
+
+    runtime.start(session_id, "Use the external tool again", second_emit, run_id="run-mcp-revoked")
+    second_task = runtime.active_tasks["run-mcp-revoked"]
+    second_pending = await next_event(second_queue, "plan_pending")
+    second_plan = second_pending["plan"]
+    assert tools.remove_external("server-one") == ["mcp_example_remote_1234567890"]
+    runtime.review_plan(second_plan["id"], second_plan["digest"], True)
+    second_result = await asyncio.wait_for(second_task, timeout=2)
+    assert second_result["status"] == "failed"
+    assert external_executed == [({"query": "original"}, "a" * 64)]
+    assert len(adapter.calls) == 3  # No final provider call after stale authorization fails.
+    assert db.query_one("SELECT status FROM runs WHERE id = 'run-mcp-revoked'")["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_is_removed_before_agent_storage_and_events(tmp_path, monkeypatch) -> None:
+    runtime, db, _tools, _sequence, _executed, session_id = isolated_runtime(
+        tmp_path, monkeypatch, []
+    )
+    config = ProviderConfig(
+        id="reasoning-provider",
+        name="Reasoning provider",
+        kind="openai_compatible",
+        base_url="https://provider.invalid/v1",
+        model="reasoning-model",
+        local_only=True,
+    )
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "choices": [{"message": {
+                "role": "assistant",
+                "content": "<think>private plan</think>\nParis is the capital.",
+            }}],
+        }, request=request)
+
+    adapter = adapter_for(config, httpx.MockTransport(reply))
+    monkeypatch.setattr(runtime, "_resolve_provider", lambda provider_id: (
+        config,
+        adapter,
+        {"id": config.id, "name": config.name, "kind": config.kind, "model": config.model, "local_only": True, "demo": False},
+    ))
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    result = await runtime.run(session_id, "What is the capital of France?", emit, run_id="run-reasoning")
+    assert result["content"] == "Paris is the capital."
+    stored = db.query_one(
+        "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'",
+        (session_id,),
+    )
+    assert stored["content"] == "Paris is the capital."
+    assert "private plan" not in json.dumps(events)
+    assert "<think>" not in json.dumps(events)
+
+
+@pytest.mark.asyncio
+async def test_provider_error_sanitization_is_the_error_that_propagates(tmp_path, monkeypatch) -> None:
+    secret = "vault-secret-that-must-not-propagate"
+    cookie = "abc123def456"
+    runtime, db, _tools, _adapter, _executed, session_id = isolated_runtime(
+        tmp_path,
+        monkeypatch,
+        [ProviderError(f"Authorization: Bearer {secret}; sessionid={cookie}")],
+    )
+    config, _adapter, _info = runtime._resolve_provider(None)
+    assert config is not None
+    config.api_key = secret
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    result = await runtime.run(session_id, "Test the provider", emit, run_id="run-safe-error")
+    assert result["status"] == "failed"
+    assert secret not in result["error"] and cookie not in result["error"]
+    assert secret not in json.dumps(events) and cookie not in json.dumps(events)
+    stored = db.query_one(
+        "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'",
+        (session_id,),
+    )
+    assert secret not in stored["content"] and cookie not in stored["content"]
+    run = db.query_one("SELECT error FROM runs WHERE id = 'run-safe-error'")
+    assert secret not in run["error"] and cookie not in run["error"]

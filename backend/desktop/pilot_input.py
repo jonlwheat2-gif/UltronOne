@@ -13,6 +13,7 @@ import importlib.util
 import math
 import platform
 import threading
+import time
 from typing import Any, Callable, Iterator
 
 from .pilot_safety import (
@@ -29,6 +30,8 @@ MAX_WINDOW_SCAN = 200
 MAX_VISITED = 500
 MAX_DEPTH = 12
 AUTONOMOUS_INPUT_COMMANDS = {"click", "type", "press"}
+TYPE_DELAY_SECONDS = 0.02
+TYPE_PAUSE_SLICE_SECONDS = 0.005
 
 _VK = {
     "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B,
@@ -233,7 +236,18 @@ class _WindowsHookSession:
 
 
 class _WindowsPort:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        type_delay_seconds: float = TYPE_DELAY_SECONDS,
+    ) -> None:
+        if not 0 <= type_delay_seconds <= 0.1:
+            raise ValueError("Pilot typing delay must be between 0 and 100 ms.")
+        self._clock = clock
+        self._sleep = sleep
+        self._type_delay_seconds = type_delay_seconds
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.user32.GetForegroundWindow.argtypes = []
@@ -343,23 +357,72 @@ class _WindowsPort:
 
         self._send([*(key(vk) for vk in virtual_keys), *(key(vk, 0x0002) for vk in reversed(virtual_keys))], handle)
 
+    def _typing_stopped(self, controller: StopController, attempted: bool) -> None:
+        if controller.snapshot()["stopped"]:
+            raise PilotError(
+                "Pilot stopped during typing; the outcome is uncertain.",
+                403,
+                input_attempted=attempted,
+            )
+
+    def _pause_typing(self, controller: StopController, attempted: bool) -> None:
+        delay = getattr(self, "_type_delay_seconds", TYPE_DELAY_SECONDS)
+        clock = getattr(self, "_clock", time.monotonic)
+        sleep = getattr(self, "_sleep", time.sleep)
+        deadline = clock() + delay
+        while True:
+            self._typing_stopped(controller, attempted)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return
+            sleep(min(TYPE_PAUSE_SLICE_SECONDS, remaining))
+
     def type_text(self, text: str, controller: StopController, handle: int) -> None:
-        if not isinstance(text, str) or not 1 <= len(text) <= MAX_TYPE_CHARS:
+        if (
+            not isinstance(text, str)
+            or not 1 <= len(text) <= MAX_TYPE_CHARS
+            or any(
+                (ord(character) < 32 and character != "\n")
+                or ord(character) == 127
+                or 0xD800 <= ord(character) <= 0xDFFF
+                for character in text
+            )
+        ):
             raise PilotError("Typed text failed validation; no input was performed.", 400)
-        encoded = text.encode("utf-16-le")
-        units = [int.from_bytes(encoded[index:index + 2], "little") for index in range(0, len(encoded), 2)]
-        for start in range(0, len(units), 32):
-            if controller.snapshot()["stopped"]:
-                raise PilotError(
-                    "Pilot stopped during typing; the outcome is uncertain.",
-                    403,
-                    input_attempted=start > 0,
-                )
-            inputs = []
-            for unit in units[start:start + 32]:
-                for flags in (0x0004, 0x0004 | 0x0002):
-                    inputs.append(INPUT(type=1, union=INPUTUNION(ki=KEYBDINPUT(0, unit, flags, 0, 0))))
-            self._send(inputs, handle)
+        attempted = False
+        try:
+            lines = text.split("\n")
+            for line_index, line in enumerate(lines):
+                for character_index, character in enumerate(line):
+                    self._typing_stopped(controller, attempted)
+                    encoded = character.encode("utf-16-le")
+                    units = [
+                        int.from_bytes(encoded[index:index + 2], "little")
+                        for index in range(0, len(encoded), 2)
+                    ]
+                    inputs = [
+                        INPUT(type=1, union=INPUTUNION(ki=KEYBDINPUT(0, unit, flags, 0, 0)))
+                        for unit in units
+                        for flags in (0x0004, 0x0004 | 0x0002)
+                    ]
+                    self._send(inputs, handle)
+                    attempted = True
+                    more_characters = character_index + 1 < len(line)
+                    more_lines = line_index + 1 < len(lines)
+                    if more_characters or more_lines:
+                        self._pause_typing(controller, attempted)
+                if line_index + 1 < len(lines):
+                    # A reviewed escaped newline is an actual Enter keypress. The
+                    # public plan explicitly warns that Enter may submit a form.
+                    self._typing_stopped(controller, attempted)
+                    self.press("enter", handle)
+                    attempted = True
+                    if line_index + 2 < len(lines) or lines[-1]:
+                        self._pause_typing(controller, attempted)
+        except PilotError as exc:
+            if attempted:
+                exc.input_attempted = True
+            raise
 
 
 class WindowsInputDriver:
@@ -505,7 +568,12 @@ class WindowsInputDriver:
         if command == "type" and (
             not isinstance(text, str)
             or not 1 <= len(text) <= MAX_TYPE_CHARS
-            or any(ord(character) < 32 or ord(character) == 127 or 0xD800 <= ord(character) <= 0xDFFF for character in text)
+            or any(
+                (ord(character) < 32 and character != "\n")
+                or ord(character) == 127
+                or 0xD800 <= ord(character) <= 0xDFFF
+                for character in text
+            )
         ):
             raise PilotError("Typed text failed validation; no input was performed.", 400)
         if command == "type" and contains_likely_secret(str(text)):

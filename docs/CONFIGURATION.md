@@ -38,7 +38,9 @@ Environment values are process-start inputs. Changing them requires a restart. S
 | `ULTRON_API_TOKEN` | Unset | Enables Bearer/`X-Ultron-Token` authentication for HTTP and the WebSocket authentication flow. Non-loopback backend binding requires at least 32 characters. Native launchers generate/share their own per-launch token. |
 | `ULTRON_ALLOWED_HOSTS` | Empty | Comma-separated additional request Host names. Loopback hosts remain allowed. At least one explicit entry is required for a non-loopback backend bind; invalid entries fail startup. |
 | `ULTRON_CORS_ORIGINS` | Empty additions | Comma-separated additional HTTP(S) origins. Built-in origins cover Tauri and loopback Vite development/preview ports. The development launcher also adds its actual custom local ports. Invalid origins fail startup. |
-| `ULTRON_MASTER_KEY` | Unset | Optional externally managed credential-vault secret. If unset, the vault creates or reuses `<ULTRON_DATA_DIR>/.master.key`. Provider keys remain encrypted; neither source is returned by diagnostics. An external key is never rotated or rewritten by Ultron One. |
+| `ULTRON_MASTER_KEY` | Unset | Optional externally managed credential-vault secret. If unset, provider vault uses `<ULTRON_DATA_DIR>/.master.key` and the separate MCP vault uses `<ULTRON_DATA_DIR>/mcp/.master.key`. An external key derives distinct provider and `mcp` domains. Credentials remain encrypted; diagnostics expose only key-source state, never key material. An external key is never rotated or rewritten by Ultron One. |
+| `ULTRON_MCP_STDIO_ENABLE` | Unset | Read only by the explicitly launched `backend.mcp.stdio_server` child. It must equal `ENABLE LOCAL MCP`; setting it in the main desktop process does not enable MCP client connections or any tool. |
+| `ULTRON_MCP_STDIO_TOOLS` | Unset | Read only by that local stdio child. Requires a non-empty explicit subset of `calculate,get_datetime` (at most eight entries). No network listener or provider runtime is created. See `docs/MCP.md`. |
 | `ULTRON_NATIVE_SHELL` | `0`/unset | Trusted process marker owned by supervised native launchers. It is not a browser header or a Settings toggle. Leave it unset for ordinary browser development. |
 | `ULTRON_TIMEZONE` | `America/Chicago` | Valid IANA timezone used as the default for new settings and date/time behavior. An invalid zone fails startup. A user's saved Settings timezone is separate persistent preference data. |
 | `ULTRON_API_DOCS` | `0` | Enables `/docs`, `/redoc`, and `/openapi.json` only when explicitly true. Disabled by default. |
@@ -47,7 +49,7 @@ Boolean variables accept `1/0`, `true/false`, `yes/no`, and `on/off`, case-insen
 
 ### Credential-key custody
 
-The local `.master.key` fallback protects against casual database copying; it is not an OS keychain, enterprise secret manager, or substitute for disk encryption. Back up the local key separately from a database backup if encrypted provider credentials must remain recoverable. If an external `ULTRON_MASTER_KEY` is lost or changed, saved credentials may become undecryptable. Clearing providers can rotate a file-backed local key only after credential removal; it never rotates an external key. Windows DPAPI, macOS Keychain, Linux Secret Service, and migration between key backends remain planned.
+The local `.master.key` fallback protects against casual database copying; it is not an OS keychain, enterprise secret manager, or substitute for disk encryption. Back up each required local key separately from its database backup if encrypted credentials must remain recoverable. Provider clearing rotates only the provider file-backed key; confirmed MCP clearing rotates only `<ULTRON_DATA_DIR>/mcp/.master.key`. Neither operation rotates an external key. Early shared-domain MCP rows have a validated, audited migration path; unavailable old keys require re-entry. If an external `ULTRON_MASTER_KEY` is lost or changed, saved credentials may become undecryptable. Windows DPAPI, macOS Keychain, Linux Secret Service, and migration between key backends remain planned. See `docs/MCP.md` for the client/server policy, reset behavior, and legacy-definition reapproval requirement.
 
 ## Frontend and launcher variables
 
@@ -104,9 +106,17 @@ Open **Settings → Configuration checklist**, or call authenticated `GET /api/r
 
 The endpoint uses the existing API-token dependency and Host/Origin middleware and returns `Cache-Control: no-store`. Frontend ports are values in the **backend process environment**, not live inspection of a separately launched Vite process. The endpoint **never returns API tokens, master keys, provider credentials, or key material**. It does not test provider connectivity, change configuration, create missing paths, rotate keys, or prove native/hardware health. Filesystem paths and allowlists are visible to the authenticated local user; protect that session accordingly.
 
-## Declarative skill revisions (schema v8)
+## Latest provider, content, and Pilot configuration notes
 
-Skill proposals remain declarative and review-gated; no generated Python, shell tool, or arbitrary file-write capability is added. Schema v8 adds nullable lineage/supersession metadata to the existing proposal rows. Migration assigns every pre-v8 row its own `lineage_id = id`, preserves its status and version, and creates a unique `(lineage_id, version)` index. It does not activate or deactivate a skill.
+- Ollama remains disabled until an explicit compatible provider is configured. Short saved addresses such as `localhost`, `localhost:11434`, `:11435`, and `0.0.0.0` are normalized for this project's OpenAI-compatible `/v1` adapter and separately for read-only inventory `/api/tags` and `/api/ps`. Full ordinary URLs are preserved. Normalization does not disable credential/query rejection, DNS resolution/pinning, private-address checks, or local-only policy. It does **not** start Ollama, select a model, pull/delete models, or make arbitrary network endpoints callable.
+- Complete provider responses remove `<think>...</think>` reasoning blocks before adapter return, tool planning, events, and storage. Chat rendering and browser speech apply the same guard to legacy/imported/routed content. This is not a claim of incremental filtering for a future split-chunk transport; real provider responses and speech remain separately validated.
+- Provider errors and serialized tool results use bounded redaction for common key/token/cookie/URL-secret forms and the exact active provider credential. The redactor does not read `.env`, key files, or the process environment, and pattern matching cannot guarantee recognition of every unknown secret format. Inputs over **1,000,000 characters** are withheld rather than returned unredacted. HTTP status remains visible while credentials are replaced with `••••`.
+- Pilot input is available only through the existing supervised Windows shell, typed inspection opt-in, and separate digest-bound execution approval. Reviewed escaped newlines in exact JSON input can produce paced Enter keypresses; each may submit a form, so multiline actions require confirmation-level review and show this warning. Stop is checked during typing pauses. No model may silently add newlines, choose Shift+Enter, approve pending work by voice, or bypass a sensitive-field block.
+- Schema remains **v9**. These hardening changes add no settings file, provider retry/failover policy, checkpoint service, voice biometric, Android bridge, routine executor, or automatic Ollama lifecycle.
+
+## Declarative skill revisions (introduced in schema v8; retained in v9)
+
+Skill proposals remain declarative and review-gated; no generated Python, shell tool, or arbitrary file-write capability is added. Schema v8 added nullable lineage/supersession metadata to the existing proposal rows, and schema v9 retains that contract while adding disabled-by-default MCP persistence. Migration assigns every pre-v8 row its own `lineage_id = id`, preserves its status and version, and creates a unique `(lineage_id, version)` index. It does not activate or deactivate a skill.
 
 - `POST /api/proposals/{id}/revisions` creates a new pending row. It requires `expected_version` for the inspected row and `expected_head_version` for the lineage; stale requests return HTTP 409. Editable fields are optional so omitting them restores the inspected older version as a new draft. Names are immutable within a lineage, one pending head is allowed, and a lineage retains at most 50 versions.
 - Creating or editing a revision does not change the live registry. Approving it revalidates the prompt and `SAFE_SKILL_TOOLS` allowlist, atomically marks the prior active row `superseded`, and then rebinds the dynamic tool to the new proposal ID. Rejection leaves any active version untouched. Execution still re-checks the bound row's active status and allowlist.
@@ -115,7 +125,7 @@ Skill proposals remain declarative and review-gated; no generated Python, shell 
 
 This is version lifecycle support, not a dry-run execution engine. Captured test cases, automated change explanations, real-provider skill runs, and interactive/native certification remain backlog items.
 
-## Reminder recurrence (introduced in schema v7; retained in v8)
+## Reminder recurrence (introduced in schema v7; retained in v9)
 
 Reminders and timers still use the existing Desktop feature gate and durable SQLite outbox. Schema v7 adds recurrence metadata and a monotonic `revision` to each row; migration leaves every pre-v7 row as `recurrence_type="none"` with revision 1. Creating a timer remains one-shot unless a caller explicitly edits it into a recurring rule.
 
@@ -160,7 +170,7 @@ Real OS notification delivery, process sleep/wake, interactive browser/native re
 
 ## What the two reference projects do—and what Ultron One does not adopt
 
-A fresh static follow-up inspection covered OpenUltron `main` at `655b514d8ec42af41abf13d066d8156e2bfff2e7` and AbuZar/Ultron `main` at `1f16aa19e15e160fd434132c965aded489029a9d`. No reference application or risky action was executed, and no unresolved-license code/assets were copied.
+A fresh static follow-up inspection covered OpenUltron `main` at `655b514d8ec42af41abf13d066d8156e2bfff2e7` and AbuZar/Ultron `main` at `1f16aa19e15e160fd434132c965aded489029a9d`. A later safety/provider comparison inspected OpenUltron `f7d3dc40a9453f95abf4affc849601ed48f19f85` (70 commits ahead) and found AbuZar's compare identical at `1f16aa19e15e160fd434132c965aded489029a9d`, with zero new commits/files. No reference application or risky action was executed, and no unresolved-license code/assets were copied. Selective dispositions are recorded in `docs/FULL-FEATURE-INTEGRATION.md`.
 
 | Reference finding | Ultron One disposition |
 |---|---|

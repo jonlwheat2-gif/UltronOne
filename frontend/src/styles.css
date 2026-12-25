@@ -1251,3 +1251,63 @@ input[type="checkbox"] { accent-color: var(--accent); }
   .run-history-metadata { grid-template-columns: 1fr; }
   .run-history-list-panel, .run-history-detail-panel { padding: 13px; }
 }
+
+/* External MCP policy: visible trust boundaries, never an execution shortcut. */
+.mcp-panel { min-width: 0; }
+.mcp-boundary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.mcp-boundary-grid > span { display: flex; align-items: flex-start; gap: 7px; padding: 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-soft); font-size: 10px; line-height: 1.4; }
+.mcp-boundary-grid svg { flex: 0 0 auto; color: var(--accent-bright); }
+.mcp-panel__toolbar, .mcp-editor__actions, .mcp-server__actions, .mcp-tool__footer, .mcp-audit__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcp-panel__toolbar { margin: 14px 0; }
+.mcp-panel__toolbar button, .mcp-server__actions button, .mcp-tool__footer button { font-size: 10px; }
+.mcp-editor { display: grid; gap: 12px; margin: 14px 0; padding: 15px; border: 1px solid rgba(var(--accent-rgb), .25); border-radius: 8px; background: rgba(var(--accent-rgb), .025); }
+.mcp-editor h4, .mcp-server h4, .mcp-audit h4 { margin: 0; color: var(--text); font-size: 14px; }
+.mcp-editor .field { margin: 0; }
+.mcp-editor textarea { resize: vertical; font-family: var(--mono); font-size: 11px; }
+.mcp-editor__actions { margin-top: 4px; color: var(--muted); font-size: 10px; }
+.mcp-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text-soft); font-size: 11px; line-height: 1.45; cursor: pointer; }
+.mcp-check input { flex: 0 0 auto; margin-top: 3px; accent-color: var(--accent); }
+.mcp-check + .field-warning, .mcp-check svg, .field-warning svg { vertical-align: -2px; }
+.mcp-empty { display: flex; align-items: center; gap: 12px; padding: 18px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); }
+.mcp-empty p { margin: 0; font-size: 11px; line-height: 1.5; }
+.mcp-server-list { display: grid; gap: 14px; }
+.mcp-server { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: 9px; background: rgba(255, 255, 255, .012); }
+.mcp-server__heading, .mcp-tool__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mcp-server__heading > div, .mcp-tool__heading > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.mcp-server__heading code, .mcp-tool__heading code, .mcp-tool__heading small { overflow-wrap: anywhere; color: var(--muted); font-family: var(--mono); font-size: 9px; }
+.status-pill { display: inline-flex; flex: 0 0 auto; align-items: center; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-family: var(--mono); font-size: 8px; text-transform: uppercase; }
+.status-pill--warning { border-color: rgba(var(--amber-rgb), .3); color: var(--amber); background: rgba(var(--amber-rgb), .04); }
+.mcp-server__meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0; color: var(--faint); font-family: var(--mono); font-size: 9px; }
+.mcp-server__meta .field-warning { margin: 0; }
+.mcp-server__actions { padding-bottom: 13px; border-bottom: 1px solid var(--border); }
+.mcp-tools { margin-top: 13px; }
+.mcp-tools > h5 { display: flex; justify-content: space-between; margin: 0 0 9px; color: var(--text-soft); font-size: 11px; }
+.mcp-tools > h5 span { color: var(--faint); font-family: var(--mono); }
+.mcp-tool { margin-top: 9px; padding: 12px; border: 1px solid var(--border); border-radius: 7px; }
+.mcp-tool > p { color: var(--muted); font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-tool details { margin: 9px 0; color: var(--muted); font-size: 10px; }
+.mcp-tool summary { cursor: pointer; color: var(--text-soft); }
+.mcp-tool pre { max-height: 280px; padding: 10px; overflow: auto; border-radius: 6px; background: rgba(0, 0, 0, .18); color: var(--text-soft); font-size: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-tool details small { display: block; overflow-wrap: anywhere; color: var(--faint); font-family: var(--mono); font-size: 8px; }
+.mcp-tool__footer { justify-content: space-between; color: var(--faint); font-size: 9px; }
+.mcp-audit { margin-top: 16px; padding: 14px; border: 1px solid rgba(var(--cyan-rgb), .2); border-radius: 8px; }
+.mcp-audit__heading { justify-content: space-between; }
+.mcp-audit__events { display: grid; gap: 7px; max-height: 390px; margin: 12px 0; overflow-y: auto; }
+.mcp-audit__event { display: grid; gap: 5px; padding: 9px; border: 1px solid var(--border); border-radius: 6px; }
+.mcp-audit__event > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-audit__event strong { color: var(--text-soft); font-family: var(--mono); font-size: 10px; }
+.mcp-audit__event code, .mcp-audit__event small { overflow-wrap: anywhere; color: var(--muted); font-size: 9px; }
+.mcp-no-execute { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.mcp-no-execute svg { flex: 0 0 auto; color: var(--green); }
+.agent-plan-call__category--mcp_external { color: var(--amber); }
+.agent-plan-call__egress { display: flex; align-items: flex-start; gap: 9px; margin: 10px 0; padding: 10px; border-left: 2px solid var(--amber); background: rgba(var(--amber-rgb), .035); color: var(--amber); }
+.agent-plan-call__egress > svg { flex: 0 0 auto; margin-top: 2px; }
+.agent-plan-call__egress > div { display: grid; min-width: 0; gap: 5px; }
+.agent-plan-call__egress strong { font-size: 10px; overflow-wrap: anywhere; }
+.agent-plan-call__egress span, .agent-plan-call__egress small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.agent-plan-call__egress code { display: block; overflow-wrap: anywhere; color: var(--faint); font-size: 8px; }
+@media (max-width: 700px) {
+  .mcp-boundary-grid { grid-template-columns: 1fr; }
+  .mcp-server__heading, .mcp-tool__heading { flex-direction: column; }
+  .mcp-tool__footer { align-items: flex-start; flex-direction: column; }
+}

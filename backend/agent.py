@@ -32,6 +32,7 @@ from .providers import (
 from .providers import policy as provider_policy
 from .providers.base import ToolCall
 from .providers.telemetry import ProviderTelemetry
+from .redaction import redact_text
 from .run_history import RunHistoryStore
 from .security import CredentialVault
 from .tools import ToolContext, ToolError, ToolRegistry, serialize_tool_result
@@ -395,8 +396,8 @@ class AgentRuntime:
             safe_types = (ProviderError, ToolError, ValueError, PermissionError, RuntimeError)
             message = str(exc) if isinstance(exc, safe_types) else "The agent run failed unexpectedly. Check the server log."
             config = locals().get("config")
-            if config and config.api_key:
-                message = message.replace(config.api_key, "••••")
+            known_secrets = (config.api_key,) if config and config.api_key else ()
+            message = redact_text(message, secret_values=known_secrets, maximum=2000)
             if not isinstance(exc, safe_types):
                 logger.exception("Agent run %s failed", run_id)
             self.db.execute(
@@ -529,7 +530,7 @@ class AgentRuntime:
         try:
             response = await adapter.complete(messages, tools)
         except ProviderError as exc:
-            message = str(exc).replace(config.api_key, "••••") if config.api_key else str(exc)
+            message = redact_text(str(exc), secret_values=(config.api_key,), maximum=2000)
             self._record_provider_call(
                 config=config,
                 run_id=run_id,
@@ -539,7 +540,7 @@ class AgentRuntime:
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 error_kind=self._provider_error_kind(message),
             )
-            raise
+            raise ProviderError(message) from exc
         except Exception:
             self._record_provider_call(
                 config=config,
@@ -711,6 +712,17 @@ Tool and safety rules:
         elif mode != "automatic":
             reasons.append("Global tool approval mode is invalid; review is required.")
 
+        for name in sorted({call["name"] for call in calls}):
+            tool = self.tools.get(name)
+            if tool and tool.approval_required:
+                egress = tool.egress or {}
+                destination = str(egress.get("destination") or "an external tool boundary")[:300]
+                revision = egress.get("server_revision")
+                reasons.append(
+                    f"External tool review: {name} discloses exact arguments to {destination}"
+                    + (f" at server revision {revision}." if revision is not None else ".")
+                )
+
         required = settings.get("tool_approval_required", [])
         valid = (
             isinstance(required, list)
@@ -741,7 +753,7 @@ Tool and safety rules:
         skill_name: str | None,
         review_reasons: list[str],
         emit: Emitter,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
         details = {}
         for call in calls:
             tool = self.tools.get(call["name"])
@@ -794,6 +806,18 @@ Tool and safety rules:
         )
         if decision.status != "approved":
             raise PlanNotApprovedError(decision.status)
+        # Revalidate the complete batch after the await and before the first
+        # side effect. Revoking/editing an MCP server while review was pending
+        # invalidates its old policy digest instead of authorizing a new target.
+        public_by_id = {call.get("id"): call for call in decision.plan.get("calls", [])}
+        policy_digests: dict[str, str] = {}
+        for call in decision.calls:
+            self.tools.validate_call(call["name"], call["arguments"], allowed_tools)
+            public_call = public_by_id.get(call["id"]) or {}
+            expected_digest = public_call.get("policy_digest")
+            self.tools.validate_policy(call["name"], expected_digest)
+            if expected_digest:
+                policy_digests[call["name"]] = str(expected_digest)
         self.db.execute("UPDATE runs SET status = 'running' WHERE id = ?", (run_id,))
         await emit({
             "type": "plan_resumed",
@@ -802,7 +826,7 @@ Tool and safety rules:
             "session_id": session_id,
         })
         # Use the store's private copy, not a mutable event/UI representation.
-        return decision.calls
+        return decision.calls, policy_digests
 
     async def _run_loop(
         self,
@@ -849,8 +873,9 @@ Tool and safety rules:
                     session_id=session_id,
                 )
             except ProviderError as primary_error:
-                if config.api_key:
-                    primary_error = ProviderError(str(primary_error).replace(config.api_key, "••••"))
+                primary_error = ProviderError(
+                    redact_text(str(primary_error), secret_values=(config.api_key,), maximum=2000)
+                )
                 # Fail over only before the first tool call. This avoids repeating
                 # side effects after the agent has started acting on the user's behalf.
                 if not (allow_failover and depth == 0 and step == 0):
@@ -886,10 +911,11 @@ Tool and safety rules:
                             fallback=True,
                         )
                     except ProviderError as fallback_error:
-                        last_error = ProviderError(
-                            str(fallback_error).replace(candidate_config.api_key, "••••")
-                            if candidate_config.api_key else str(fallback_error)
-                        )
+                        last_error = ProviderError(redact_text(
+                            str(fallback_error),
+                            secret_values=(candidate_config.api_key,),
+                            maximum=2000,
+                        ))
                         continue
                     config, adapter = candidate_config, candidate_adapter
                     self.db.execute(
@@ -927,9 +953,9 @@ Tool and safety rules:
                     )
                     break
                 else:
-                    message = str(last_error)
-                    if config.api_key:
-                        message = message.replace(config.api_key, "••••")
+                    message = redact_text(
+                        str(last_error), secret_values=(config.api_key,), maximum=2000
+                    )
                     if blocked_local_only:
                         message += f" Local-only policy blocked {blocked_local_only} public fallback candidate(s)."
                     raise ProviderError(message) from primary_error
@@ -965,8 +991,9 @@ Tool and safety rules:
                     metadata={"step": step + 1, "skill": skill_name},
                 )
             approval_reasons = self._tool_approval_reasons(calls) if calls else []
+            policy_digests: dict[str, str] = {}
             if approval_reasons:
-                calls = await self._wait_for_tool_plan(
+                calls, policy_digests = await self._wait_for_tool_plan(
                     run_id=run_id,
                     session_id=session_id,
                     calls=calls,
@@ -999,18 +1026,22 @@ Tool and safety rules:
                     runtime=self,
                     emit=emit,
                     allowed_tools=allowed_tools,
+                    policy_digest=policy_digests.get(call["name"]),
                 )
                 try:
                     result = await self.tools.execute(call["name"], call["arguments"], context)
-                    serialized = serialize_tool_result(result)
+                    serialized = serialize_tool_result(result, secret_values=(config.api_key,))
                     status = "completed"
                 except PlanNotApprovedError:
                     raise
                 except Exception as exc:
                     status = "error"
                     safe_message = str(exc) if isinstance(exc, (ToolError, ValueError, PermissionError, RuntimeError)) else "Tool execution failed unexpectedly."
+                    safe_message = redact_text(
+                        safe_message, secret_values=(config.api_key,), maximum=2000
+                    )
                     result = {"error": safe_message}
-                    serialized = serialize_tool_result(result)
+                    serialized = serialize_tool_result(result, secret_values=(config.api_key,))
 
                 tool_message: dict[str, Any] = {
                     "role": "tool",

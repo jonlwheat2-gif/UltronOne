@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import Markdown from '../components/Markdown'
 import AgentPlanPanel from '../components/AgentPlanPanel'
-import { appendTranscript, plainTextForSpeech, recognitionErrorMessage, selectVoice, transcriptFromResults, voiceIdentifier } from '../browserSpeech'
+import { appendTranscript, plainTextForSpeech, recognitionErrorMessage, selectVoice, transcriptFromResults, voiceIdentifier, withoutModelReasoning } from '../browserSpeech'
 import { useSpeechVoices } from '../hooks/useSpeechVoices'
 import type { AgentPlan, ConnectionState, CoreState, Message, Provider, Session, Settings } from '../types'
 
@@ -70,7 +70,8 @@ function MessageView({ message }: { message: Message }) {
     )
   }
 
-  if (!message.content && !hasToolPlan) return null
+  const content = isUser ? message.content : withoutModelReasoning(message.content)
+  if (!content && !hasToolPlan) return null
 
   return (
     <div className={`message-row ${isUser ? 'message-row--user' : ''} message-enter`}>
@@ -82,9 +83,9 @@ function MessageView({ message }: { message: Message }) {
           {message.metadata?.demo && <span className="mini-badge">DEMO</span>}
           {message.metadata?.error && <span className="mini-badge mini-badge--error">ERROR</span>}
         </div>
-        {!!message.content && (
+        {!!content && (
           <div className={`message-bubble ${isUser ? 'message-bubble--user' : ''} ${message.metadata?.error ? 'message-bubble--error' : ''}`}>
-            <Markdown content={message.content} />
+            <Markdown content={content} />
           </div>
         )}
         {hasToolPlan && (
@@ -333,7 +334,7 @@ export default function ChatPage({
                   <div className="message-stack">
                     <div className="message-meta"><span>ULTRON</span><span className="mini-badge">LIVE</span></div>
                     <div className="message-bubble message-bubble--streaming">
-                      {streaming.content ? <Markdown content={streaming.content} /> : <span className="thinking-dots"><i /><i /><i /></span>}
+                      {withoutModelReasoning(streaming.content) ? <Markdown content={withoutModelReasoning(streaming.content)} /> : <span className="thinking-dots"><i /><i /><i /></span>}
                       <span className="stream-cursor" />
                     </div>
                   </div>

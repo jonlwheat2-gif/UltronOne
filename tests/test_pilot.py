@@ -13,7 +13,7 @@ import backend.main as main
 from backend.database import Database
 from backend.desktop.pilot import PilotService
 from backend.desktop.pilot_execution import AUTONOMOUS_APPROVAL, PilotExecutionService
-from backend.desktop.pilot_safety import PilotError, StopController, review_plan
+from backend.desktop.pilot_safety import PilotError, StopController, executable_actions, review_plan
 from backend.desktop.service import DesktopService
 
 
@@ -238,6 +238,33 @@ def test_complete_plan_dry_run_resolves_targets_and_redacts_typed_text() -> None
     assert result["confirmation_required"] is False
     assert "12+30=" not in json.dumps(result)
     assert "Type 6 characters" in json.dumps(result)
+
+
+def test_multiline_type_is_reviewed_as_enter_risk_without_leaking_text() -> None:
+    service = make_service()
+    snapshot = inspect_calculator(service)
+    plan_text = 'type #3 "first\\nsecond"\ndone "ok"'
+    result = service.plan(
+        snapshot_id=snapshot["snapshot_id"],
+        plan_text=plan_text,
+        generation=service.generation,
+    )
+    assert result["valid"] is True
+    assert result["review_state"] == "confirmation_required"
+    action = result["actions"][0]
+    assert action["risk"] == "confirmation"
+    assert "2 lines" in action["detail"]
+    assert "Enter" in action["detail"] and "may submit" in action["detail"]
+    assert "first" not in json.dumps(result) and "second" not in json.dumps(result)
+    private = executable_actions(plan_text, result)
+    assert private[0]["arguments"]["text"] == "first\nsecond"
+
+    literal = service.plan(
+        snapshot_id=snapshot["snapshot_id"],
+        plan_text='type #3 "first\nsecond"\ndone "ok"',
+        generation=service.generation,
+    )
+    assert literal["valid"] is False
 
 
 def test_risky_actions_require_confirmation_but_never_execute() -> None:

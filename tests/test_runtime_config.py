@@ -187,7 +187,7 @@ def test_runtime_configuration_marks_missing_local_key_without_returning_it(
     payload = build_runtime_configuration(
         {"active_provider": "demo", "provider_failover": False},
         provider_count=0,
-        schema_version=8,
+        schema_version=9,
     )
     assert payload["security"]["master_key_source"] == "missing"
     statuses = {check["id"]: check["status"] for check in payload["checks"]}

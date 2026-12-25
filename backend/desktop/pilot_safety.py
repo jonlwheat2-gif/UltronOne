@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from ..redaction import redact_text
+
 MAX_PLAN_CHARS = 4_000
 MAX_PLAN_ACTIONS = 12
 MAX_TYPE_CHARS = 500
@@ -78,8 +80,8 @@ def is_sensitive_field(value: str) -> bool:
 
 
 def contains_likely_secret(value: str) -> bool:
-    """Fail closed on obvious assigned secrets and card-length numeric input."""
-    if _ASSIGNED_SECRET.search(value or ""):
+    """Fail closed on assigned secrets, common credentials, and card input."""
+    if _ASSIGNED_SECRET.search(value or "") or redact_text(value or "") != (value or ""):
         return True
     stripped = (value or "").strip()
     if re.fullmatch(r"[0-9][0-9 -]{11,25}", stripped):
@@ -88,14 +90,19 @@ def contains_likely_secret(value: str) -> bool:
     return False
 
 
-def _quoted(value: str, maximum: int) -> str:
+def _quoted(value: str, maximum: int, *, allow_newlines: bool = False) -> str:
     try:
         parsed = json.loads(value)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("quoted text is invalid") from exc
     if not isinstance(parsed, str) or not parsed or len(parsed) > maximum:
         raise ValueError(f"quoted text must contain 1-{maximum} characters")
-    if any(ord(character) < 32 or ord(character) == 127 or 0xD800 <= ord(character) <= 0xDFFF for character in parsed):
+    if any(
+        (ord(character) < 32 and not (allow_newlines and character == "\n"))
+        or ord(character) == 127
+        or 0xD800 <= ord(character) <= 0xDFFF
+        for character in parsed
+    ):
         raise ValueError("quoted text contains unsupported control characters")
     return parsed
 
@@ -119,7 +126,7 @@ def _parse_action(line: str) -> tuple[str, dict[str, Any]]:
             raise ValueError('use type #ID "text" with an explicit inspected field')
         return command, {
             "element_id": int(typed.group(1)),
-            "text": _quoted(typed.group(2), MAX_TYPE_CHARS),
+            "text": _quoted(typed.group(2), MAX_TYPE_CHARS, allow_newlines=True),
         }
     if command == "press":
         if not rest or len(rest) > 40 or not re.fullmatch(r"[A-Za-z0-9+ ]+", rest):
@@ -244,6 +251,12 @@ def _review_plan(plan_text: str, snapshot: dict[str, Any]) -> dict[str, Any]:
                     detail = "Sensitive fields are blocked; typed text was not returned."
                 elif likely_secret:
                     detail = "Likely credential or card data is blocked; typed text was not returned."
+                elif "\n" in text:
+                    confirmation = True
+                    detail = (
+                        f"Type {len(text)} characters across {text.count(chr(10)) + 1} lines; "
+                        "each line break sends Enter and may submit the form; text is redacted."
+                    )
         elif command == "press":
             target = str(raw["keys"])
             confirmation = target in _RISKY_KEYS

@@ -178,7 +178,7 @@ def testSensitiveTextIsRejectedBeforeFocusingClick() -> None:
 
 
 def testInvalidTypedTextIsRejectedBeforeAnyClick() -> None:
-    for text in ("line\nbreak", "\ud800"):
+    for text in ("line\rbreak", "\ud800"):
         driver, _, port = make_driver()
         with pytest.raises(PilotError, match="failed validation"):
             driver.execute_action(
@@ -187,6 +187,17 @@ def testInvalidTypedTextIsRejectedBeforeAnyClick() -> None:
             )
         assert port.clicks == []
         assert port.texts == []
+
+
+def testReviewedMultilineTextReachesTheSameExactTarget() -> None:
+    driver, _, port = make_driver()
+    driver.execute_action(
+        {"element_id": 2, "text": "line\nbreak"},
+        {"command": "type"}, snapshot(), controller(),
+    )
+    assert port.texts == ["line\nbreak"]
+    assert port.text_handles == [1001]
+    assert len(port.clicks) == 1
 
 
 @pytest.mark.parametrize(("mutation", "message"), [
@@ -344,11 +355,18 @@ class Metrics:
         return 1001
 
 
-class SendPort:
+class SendPort(_WindowsPort):
     def __init__(self) -> None:
         self.user32 = Metrics()
         self.sent = []
         self.handles = []
+        self.now = 0.0
+        self._clock = lambda: self.now
+        self._sleep = self._advance
+        self._type_delay_seconds = 0.02
+
+    def _advance(self, seconds: float) -> None:
+        self.now += seconds
 
     def _send(self, inputs, handle: int) -> None:
         self.sent.append(inputs)
@@ -431,9 +449,45 @@ def testNormalizedMouseBoundsAndUnicodeSurrogatePairs() -> None:
     assert port.sent == []
 
     _WindowsPort.type_text(port, "A😀", controller(), 1001)  # type: ignore[arg-type]
-    units = port.sent[0]
+    units = [item for batch in port.sent for item in batch]
     assert [item.union.ki.wScan for item in units] == [65, 65, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [item.union.ki.dwFlags for item in units] == [0x0004, 0x0006] * 3
+
+
+def testMultilineTypingSendsReviewedEnterWithPacing() -> None:
+    port = SendPort()
+    _WindowsPort.type_text(port, "A\nB", controller(), 1001)  # type: ignore[arg-type]
+    assert len(port.sent) == 3
+    assert [item.union.ki.wScan for item in port.sent[0]] == [65, 65]
+    assert [item.union.ki.wVk for item in port.sent[1]] == [0x0D, 0x0D]
+    assert [item.union.ki.wScan for item in port.sent[2]] == [66, 66]
+    assert port.now == pytest.approx(0.04)
+    assert port.handles == [1001, 1001, 1001]
+
+
+def testTypingStopDuringPacePreventsFurtherInputAndMarksUncertainty() -> None:
+    port = SendPort()
+    stop = controller()
+    advance = port._sleep
+
+    def stop_during_pause(seconds: float) -> None:
+        advance(seconds)
+        stop.stop("Test Stop")
+
+    port._sleep = stop_during_pause
+    with pytest.raises(PilotError, match="stopped during typing") as error:
+        _WindowsPort.type_text(port, "AB", stop, 1001)  # type: ignore[arg-type]
+    assert error.value.input_attempted is True
+    assert len(port.sent) == 1
+    assert [item.union.ki.wScan for item in port.sent[0]] == [65, 65]
+
+    untouched = SendPort()
+    stopped = controller()
+    stopped.stop("Test Stop")
+    with pytest.raises(PilotError) as before:
+        _WindowsPort.type_text(untouched, "A", stopped, 1001)  # type: ignore[arg-type]
+    assert before.value.input_attempted is False
+    assert untouched.sent == []
 
 
 def testWindowsAbiStructuresUseFixedWidthLayout() -> None:

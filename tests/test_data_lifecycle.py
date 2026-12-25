@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import backend.main as main
 from backend.data_lifecycle import DataLifecycle
-from backend.database import Database
+from backend.database import SCHEMA_VERSION, Database
 from backend.memory import MemoryStore
 from backend.memory_curation import MemoryCurator
 from backend.providers.telemetry import EVENT_TYPE, ProviderTelemetry
@@ -43,7 +43,7 @@ def test_schema_six_migrates_legacy_columns_and_preserves_data(tmp_path) -> None
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert db.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
     memory = db.query_one("SELECT * FROM memories WHERE id = 'legacy-memory'")
     assert memory["content"] == "Legacy retained fact"
     assert memory["last_used_at"] == memory["created_at"]
@@ -53,7 +53,7 @@ def test_schema_six_migrates_legacy_columns_and_preserves_data(tmp_path) -> None
     assert MemoryStore(db).recall("Legacy retained") == []
     provider_columns = {row["name"] for row in db.query("PRAGMA table_info(providers)")}
     assert "allow_private_network" in provider_columns
-    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert {row["version"] for row in db.query("SELECT version FROM schema_migrations")} == set(range(1, SCHEMA_VERSION + 1))
     assert db.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
 
 
@@ -64,14 +64,14 @@ def test_schema_five_to_current_adds_pilot_log_and_recurrence_and_preserves_data
         "INSERT INTO sessions(id, title, created_at, updated_at) VALUES ('kept', 'Kept session', '2026-01-01', '2026-01-01')"
     )
     db.execute("DROP TABLE pilot_action_log")
-    db.execute("DELETE FROM schema_migrations WHERE version IN (6, 7, 8)")
+    db.execute("DELETE FROM schema_migrations WHERE version IN (6, 7, 8, 9)")
     db.execute("PRAGMA user_version = 5")
 
     reopened = Database(path)
-    assert reopened.query_one("PRAGMA user_version")[0] == 8
+    assert reopened.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
     assert reopened.query_one("SELECT title FROM sessions WHERE id = 'kept'")[0] == "Kept session"
     assert reopened.query_one("SELECT COUNT(*) AS count FROM pilot_action_log")["count"] == 0
-    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert {row["version"] for row in reopened.query("SELECT version FROM schema_migrations")} == set(range(1, SCHEMA_VERSION + 1))
 
 
 def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tmp_path) -> None:
@@ -97,7 +97,7 @@ def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tm
 
     db = Database(path)
     row = db.query_one("SELECT * FROM reminders WHERE id = 'old-reminder'")
-    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert db.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
     assert row["title"] == "Keep one shot"
     assert row["recurrence_type"] == "none"
     assert row["recurrence_interval"] == 1
@@ -106,7 +106,7 @@ def test_schema_six_to_seven_adds_recurrence_without_converting_existing_rows(tm
     assert row["recurrence_wall_time"] == ""
     assert row["revision"] == 1
     assert row["last_acknowledged_at"] is None
-    assert {item["version"] for item in db.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert {item["version"] for item in db.query("SELECT version FROM schema_migrations")} == set(range(1, SCHEMA_VERSION + 1))
 
 
 def test_schema_seven_to_eight_preserves_existing_skill_as_lineage_root(tmp_path) -> None:
@@ -138,7 +138,7 @@ def test_schema_seven_to_eight_preserves_existing_skill_as_lineage_root(tmp_path
 
     db = Database(path)
     row = db.query_one("SELECT * FROM proposals WHERE id = 'legacy-skill'")
-    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert db.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
     assert row["status"] == "active"
     assert row["version"] == 1
     assert row["lineage_id"] == "legacy-skill"
@@ -148,7 +148,7 @@ def test_schema_seven_to_eight_preserves_existing_skill_as_lineage_root(tmp_path
     assert db.query_one("SELECT COUNT(*) AS count FROM proposals")["count"] == 1
     reopened = Database(path)
     assert reopened.query_one("SELECT lineage_id FROM proposals WHERE id = 'legacy-skill'")[0] == "legacy-skill"
-    assert {item["version"] for item in reopened.query("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert {item["version"] for item in reopened.query("SELECT version FROM schema_migrations")} == set(range(1, SCHEMA_VERSION + 1))
 
 
 def test_corrupt_database_is_never_overwritten(tmp_path) -> None:
@@ -261,13 +261,30 @@ def test_scoped_clear_and_full_reset_are_bounded(tmp_path) -> None:
     assert db.get_settings()["provider_route_order"] == []
     assert db.query("SELECT id FROM events WHERE type = ?", (EVENT_TYPE,)) == []
     assert db.query_one("SELECT id FROM events WHERE type = 'unrelated'") is not None
+    db.execute(
+        "INSERT INTO mcp_servers(id, name, transport, destination, encrypted_config, created_at, updated_at) "
+        "VALUES ('mcp-server', 'MCP', 'streamable_http', 'https://example.com', 'encrypted', ?, ?)",
+        (now, now),
+    )
+    db.execute(
+        "INSERT INTO mcp_tools(server_id, remote_name, public_name, input_schema, definition_digest, discovered_revision, last_seen_at) "
+        "VALUES ('mcp-server', 'remote', 'mcp_remote', '{}', 'digest', 1, ?)",
+        (now,),
+    )
+    db.execute(
+        "INSERT INTO mcp_audit(server_id, server_name, event, created_at) VALUES ('mcp-server', 'MCP', 'connected', ?)",
+        (now,),
+    )
     result = lifecycle.clear("all", "RESET")
     assert result["scope"] == "all"
-    for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "memory_suppressions", "providers", "proposals", "reminders", "events", "desktop_features", "pilot_action_log"):
+    assert result["removed"]["mcp_servers"] == 1
+    assert result["removed"]["mcp_tools"] == 1
+    assert result["removed"]["mcp_audit"] == 1
+    for table in ("sessions", "messages", "runs", "memories", "memory_proposals", "memory_proposal_targets", "memory_suppressions", "providers", "proposals", "reminders", "events", "desktop_features", "pilot_action_log", "mcp_servers", "mcp_tools", "mcp_audit"):
         assert db.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"] == 0
     assert db.get_settings()["active_provider"] == "demo"
     assert db.get_settings()["memory_retention_days"] == 0
-    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert db.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
 
 
 def test_file_backed_credential_key_rotation_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -287,6 +304,41 @@ def test_external_master_key_is_never_rotated(tmp_path, monkeypatch: pytest.Monk
     vault = CredentialVault(tmp_path)
     assert vault.rotate_local_key() is False
     assert not (tmp_path / ".master.key").exists()
+
+
+def test_provider_and_mcp_key_domains_are_separate(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ULTRON_MASTER_KEY", "shared-external-test-key")
+    provider = CredentialVault(tmp_path / "provider")
+    mcp = CredentialVault(tmp_path / "mcp", key_domain="mcp")
+    provider_ciphertext = provider.encrypt("provider-secret")
+    mcp_ciphertext = mcp.encrypt("mcp-secret")
+    assert provider.decrypt(provider_ciphertext) == "provider-secret"
+    assert mcp.decrypt(mcp_ciphertext) == "mcp-secret"
+    with pytest.raises(RuntimeError):
+        provider.decrypt(mcp_ciphertext)
+    with pytest.raises(RuntimeError):
+        mcp.decrypt(provider_ciphertext)
+    assert provider.rotate_local_key() is False
+    assert mcp.rotate_local_key() is False
+    assert provider.decrypt(provider_ciphertext) == "provider-secret"
+    assert mcp.decrypt(mcp_ciphertext) == "mcp-secret"
+
+
+def test_file_backed_provider_rotation_does_not_rotate_mcp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ULTRON_MASTER_KEY", raising=False)
+    provider = CredentialVault(tmp_path / "provider")
+    mcp = CredentialVault(tmp_path / "mcp", key_domain="mcp")
+    old_provider = provider.encrypt("old-provider")
+    mcp_ciphertext = mcp.encrypt("mcp-secret")
+    assert provider.rotate_local_key() is True
+    with pytest.raises(RuntimeError):
+        provider.decrypt(old_provider)
+    assert mcp.decrypt(mcp_ciphertext) == "mcp-secret"
+    new_provider = provider.encrypt("new-provider")
+    assert mcp.rotate_local_key() is True
+    assert provider.decrypt(new_provider) == "new-provider"
+    with pytest.raises(RuntimeError):
+        mcp.decrypt(mcp_ciphertext)
 
 
 def test_clear_api_requires_confirmation_and_uses_lifecycle_service(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -330,6 +382,6 @@ def test_retention_settings_validation_and_export_version(client: TestClient) ->
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["retention_removed"] == {"sessions": 0, "memories": 0}
     exported = client.get("/api/export").json()
-    assert exported["schema_version"] == 8
+    assert exported["schema_version"] == SCHEMA_VERSION
     assert "pilot_action_log" not in exported
     assert "pilot_action_logs" not in exported

@@ -18,11 +18,18 @@ from backend.desktop.weather import forecast
 
 
 def test_catalog_counts_are_derived_and_honest(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert len(FEATURES) == 91
-    assert len({item["id"] for item in FEATURES}) == 91
-    assert sum(item["status"] == "ready" for item in FEATURES) == 11
-    assert sum(item["status"] == "partial" for item in FEATURES) == 28
+    assert len(FEATURES) == 92
+    assert len({item["id"] for item in FEATURES}) == 92
+    assert sum(item["status"] == "ready" for item in FEATURES) == 10
+    assert sum(item["status"] == "partial" for item in FEATURES) == 30
     assert sum(item["status"] == "planned" for item in FEATURES) == 52
+    adapters = next(item for item in FEATURES if item["id"] == "provider-adapters")
+    assert adapters["status"] == "partial"
+    assert adapters["default_enabled"] is True  # Maturity does not unwire core adapters.
+    mcp = next(item for item in FEATURES if item["id"] == "mcp-tools")
+    assert mcp["status"] == "partial"
+    assert mcp["approval_required"] is True
+    assert mcp["default_enabled"] is False
     assert next(item for item in FEATURES if item["id"] == "provider-observability")["status"] == "partial"
     configuration = next(item for item in FEATURES if item["id"] == "runtime-configuration")
     assert configuration["status"] == "partial"
