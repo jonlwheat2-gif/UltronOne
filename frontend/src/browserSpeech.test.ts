@@ -6,6 +6,7 @@ import {
   selectVoice,
   transcriptFromResults,
   voiceIdentifier,
+  withoutModelReasoning,
 } from './browserSpeech'
 
 function result(transcript: string, isFinal: boolean) {
@@ -30,7 +31,28 @@ describe('browser speech transcripts', () => {
   })
 })
 
+describe('model reasoning suppression', () => {
+  it('removes complete, unmatched, and repeated thinking blocks from display text', () => {
+    expect(withoutModelReasoning('<think>plan</think>\nParis.')).toBe('Paris.')
+    expect(withoutModelReasoning('Sure. <think>x</think>ok')).toBe('Sure. ok')
+    expect(withoutModelReasoning('private</think>Paris')).toBe('Paris')
+    expect(withoutModelReasoning('<think>unfinished')).toBe('')
+    expect(withoutModelReasoning('Before <think>one</think> middle <think>two</think> after')).not.toMatch(/think|one|two/)
+  })
+
+  it('preserves ordinary markup, comparisons, and whitespace', () => {
+    expect(withoutModelReasoning('Done <b>now</b>.')).toBe('Done <b>now</b>.')
+    expect(withoutModelReasoning('3 < 4 and 5 > 4')).toBe('3 < 4 and 5 > 4')
+    expect(withoutModelReasoning('  ordinary\n')).toBe('  ordinary\n')
+  })
+})
+
 describe('spoken reply text', () => {
+  it('never speaks model reasoning', () => {
+    expect(plainTextForSpeech('<think>private plan</think>**Paris**')).toBe('Paris')
+    expect(plainTextForSpeech('private plan</think>Paris')).toBe('Paris')
+  })
+
   it('removes Markdown controls and omits code blocks', () => {
     expect(plainTextForSpeech('**Hello** [world](https://example.com)\n```js\nsecret()\n``` `done`')).toBe('Hello world Code block omitted. done')
   })

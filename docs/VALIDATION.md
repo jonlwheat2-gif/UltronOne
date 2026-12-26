@@ -2,9 +2,80 @@
 
 This document records executed checks and explicit limits. It is not a feature-parity or release-readiness claim.
 
-## Current read-only Git Sentinel increment
+## Current dependency remediation and PR #22 local validation — 2026-12-18
 
-This increment is **partial**. It adds fixed-root, explicit, on-demand Git metadata inspection; it does not add repository search/explanation, patch or test execution, apply/commit controls, fetching, or full upstream parity. Schema and neutral export remain **v8**. The only persisted new state is the existing Desktop feature opt-in; reports remain in React memory and are not sent to a model by this panel.
+PR #22 initially stopped both remote workflows at **Audit Python dependencies** for **Pillow 13.0.0 / CVE-2026-137940**; later CI steps were skipped. PyPI offered no fixed release. Rather than ignore the advisory or downgrade Pillow, this follow-up removed the unused direct Pillow pin and the `python-pptx` dependency. `backend/pptx_documents.py` now performs the same narrow direct-text/table walk with bounded standard-library OOXML parsing. No project code imported Pillow or called `ImageMath`.
+
+### Passed in this Linux environment
+
+Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, fresh project `.venv`, and locked Node dependencies.
+
+- A fresh install of both `requirements-dev.txt` and `desktop-requirements-windows.txt` completed with `pip check` reporting no broken requirements. `Pillow` and `python-pptx` are absent from the resolved environment.
+- The exact previously failing `npm run audit:python` command now reports **No known vulnerabilities found**. Root and frontend `npm audit --audit-level=high` each report **0 vulnerabilities**.
+- `.venv/bin/python -m pytest -q`: **394 tests passed**, with one existing Starlette/httpx deprecation warning. The focused `tests/test_knowledge.py` run passed **13/13**, including five new PPTX regressions for presentation order/tables, the 200-slide limit, external relationships, DTD rejection, and ZIP bombs.
+- A temporary external Python environment generated a real `python-pptx` 1.0.2 presentation with reordered slides, paragraphs, a soft break, and tables. The new reader's segments matched the previous library walk **exactly**. That temporary environment was removed and is not a runtime dependency.
+- `npm --prefix frontend test -- --run`: **98 tests passed in 16 files**. `npm --prefix frontend run build`: TypeScript/Vite passed with **1,863 modules**.
+- Ruff, Python compileall, launcher/helper `node --check`, and `git diff --check` passed. These are local results; remote workflow outcomes are tracked separately on PR #22.
+
+### PPTX behavior and limits
+
+- Existing upload limits remain: 5 MB compressed input, 2,000 ZIP entries, 30 MB total inflated content, per-entry/compression-ratio checks, 200 slides, and 150,000 extracted characters. The reader additionally rejects duplicate package parts, XML parts over 10 MB, DTD/entity declarations, external or unresolved slide relationships, paths outside `ppt/slides/`, and missing/duplicate slide parts.
+- Slide order comes from `presentation.xml` relationships, not filenames. Direct text shapes are emitted before table rows, and grouped shapes are not recursively traversed, matching the previous walk. No external relationship is followed and no source binary is persisted.
+- This remediates our dependency tree by removing the vulnerable package; it does not claim that upstream Pillow has released its own fix. Reintroducing imaging or `python-pptx` requires a new dependency and security review.
+
+## Earlier reference safety/provider/Pilot hardening — 2026-12-18
+
+A final read-only GitHub check confirmed OpenUltron `main` at `f7d3dc40a9453f95abf4affc849601ed48f19f85`, **70 commits ahead / 0 behind** the earlier `655b514d8ec42af41abf13d066d8156e2bfff2e7` configuration pin, with 171 returned file entries. AbuZar/Ultron `main` remained `1f16aa19e15e160fd434132c965aded489029a9d`: its compare was **identical**, with zero commits/files, and GitHub still reports no detected license. No upstream repository was modified and no reference application or risky action ran.
+
+Targeted patch inspection produced selective adaptations for bounded secret redaction, complete-response reasoning suppression, Ollama short-address normalization, sanitized provider-error propagation, UTF-16/paced Pilot typing, and reviewed multiline Enter behavior. Existing approval, typed-opt-in, credential, network-policy, and untrusted-content boundaries remain mandatory. Upstream fail-open voice behavior, automatic Enter/Shift+Enter heuristics, unrestricted retry/failover, automatic Ollama startup, and wholesale Android/desktop feature imports were not adopted. Gemini 3 thought-signature round-tripping remains genuinely missing; global/busy-PC interruption still needs real Windows validation; checkpoint/cursor patches have no corresponding Ultron One manager/overlay; Android/routines/Teach Ultron, launcher/doctor, accessibility, Linux orb, HUD per-tool controls, and NIM remain separately scoped or excluded as documented in `docs/FULL-FEATURE-INTEGRATION.md`.
+
+### Gates at that checkpoint
+
+Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, project `.venv`, and locked frontend dependencies.
+
+- `.venv/bin/python -m pytest -q`: **389 tests passed**, with one existing Starlette/httpx deprecation warning. This final run includes the Ollama short-payload normalization and propagated-provider-error sanitization regressions added after the earlier 387-test checkpoint.
+- `npm --prefix frontend test -- --run`: **98 tests passed in 16 Vitest files**, including reasoning display/speech guards.
+- `npm --prefix frontend run build`: TypeScript and Vite passed; **1,863 modules** transformed.
+- `.venv/bin/python -m ruff check backend tests runtime_entry.py scripts` and `npm run lint`: passed. Python `compileall` for backend/tests/runtime entry/scripts, `node --check` for all `scripts/*.mjs` launchers/helpers plus `frontend/src/runtimeConfig.mjs`, and `git diff --check`: passed.
+- Catalog assertions passed at **92 entries = 10 ready / 30 partial / 52 planned**. `provider-adapters` moved from ready to partial for the known Gemini 3 signature gap; its pre-existing core `default_enabled=True` is explicitly retained because catalog maturity does not wire/unwire provider code. Schema remains **v9**, and `mcp-tools` remains partial with no direct execution route.
+- These are deterministic Linux/unit/jsdom/build results, not real-provider interoperability, browser E2E, accessibility, native WebView, Windows UIA/SendInput/hooks, busy-PC interruption, microphone, installer, or security certification. No new dependency audit was run at that checkpoint; the earlier point-in-time Python audit exception below was not represented as clean or newly rechecked.
+
+### Behavior and explicit boundaries
+
+- Redaction covers common credential formats and caller-supplied exact credentials; it does not read environment/key files and cannot guarantee every unknown secret format. Inputs over 1,000,000 characters are withheld. Provider status/actionable context remains visible while tested bearer/cookie secrets are absent from failed results, events, stored messages, and run errors.
+- Reasoning filtering operates on complete non-streaming provider responses before tool planning/storage/events, with frontend display/speech defense in depth. A future incremental transport still needs split-tag holdback coverage.
+- Ollama normalization still passes through URL syntax, credential/query rejection, DNS pinning, private-address, and local-only checks. It performs no startup, pull, delete, or inference. Pilot multiline input remains digest-bound and confirmation-level; every escaped newline sends Enter and may submit a form. Stop is checked during paced pauses, with uncertain partial input reported.
+
+## Earlier MCP basic-tools increment — 2026-12-18
+
+At that checkpoint `mcp-tools` remained **partial**: schema **v9** added disabled-by-default encrypted configuration, discovered definitions, independent server/tool allowances, and bounded metadata audit for a narrow basic-tools client/local server. It was not full MCP parity, A2A, arbitrary third-party interoperability, or certification. The catalog was **92 entries = 11 ready / 29 partial / 52 planned** before the later provider-status correction above.
+
+### Passed in this Linux environment
+
+Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, project `.venv`, and locked frontend dependencies.
+
+- `npm test`: **328 backend tests passed** and **95 frontend tests passed in 16 Vitest files**. One Starlette deprecation warning remains. MCP coverage includes strict JSON/schema handling, falsy non-object argument rejection, paginated discovery, exact-plan approval/revocation, legacy credential and definition migration, blocked-discovery reset, outcome-unknown in-flight calls, scoped clearing, real temporary stdio children, capped local-server input, and authenticated management routes.
+- Transport regressions prove incremental SSE correlation across split CRLF/UTF-8 chunks without reading to EOF, multiline/CR framing, stale-event handling, session-header validation and pinning, bounded responses/DELETE, no redirect/retry, and stdio timeout/EOF/malformed-correlated-response closure before reuse. These use deterministic HTTP/DNS peers, fake streams, and real temporary child processes; they are not a third-party compatibility matrix.
+- The real `clear_local_data` handler composition regression proves a live client and registry binding are revoked, only MCP rows are removed, the provider credential remains decryptable, and only the file-backed MCP key rotates. The full-reset fixture now inserts and verifies removal of MCP server/tool/audit rows rather than checking empty tables.
+- `MCPPanel.test.tsx`: **7 tests passed**, including authoritative post-error refresh from an allowed/stale view to a revoked/disabled revision before the error is presented. The complete frontend run also passed. These are jsdom tests, not browser E2E or accessibility certification.
+- `npm --prefix frontend run build`: TypeScript and Vite passed; **1,863 modules** transformed with main and HUD entries.
+- `npm run lint`, Python `compileall` for backend/tests/runtime entry/scripts, `node --check` for both launchers and the shared runtime helper, and `git diff --check` passed.
+- Root and frontend `npm audit --audit-level=high` each reported **0 vulnerabilities**. Catalog assertions passed at the totals above.
+
+### Earlier dependency audit exception
+
+At that checkpoint `npm run audit:python` was **not clean**. The pypdf finding `CVE-2026-150312` was addressed by upgrading the tested environment from 6.21.4 to **7.4.2**, requiring `pypdf>=7.2,<8`; all configured parser resource limits were accepted and the full 328-test backend run passed. One finding remained: **Pillow 13.0.0 / CVE-2026-137940**, with no fixed version reported by the advisory at check time. It concerned `ImageMath` integer divide/modulo overflow for a crafted mode-`I` image and a `-1` operand. No repository code imported or called Pillow `ImageMath`, but that did not prove every transitive dependency path was unaffected. Pillow was then required by the desktop/document dependency set. No advisory was ignored and no downgrade was made because older candidates had other known advisories. The current dependency-removal remediation and passing audit are recorded above; this historical exception is not a current waiver.
+
+### Behavior and explicit boundaries
+
+- Saving performs no DNS, process launch, connection, or discovery. Server enable, connect/discovery, and every tool allowance are separate typed opt-ins. Startup restoration reads local state only. Every external agent call requires fresh exact-plan approval with exact arguments/egress/revisions/policy digest; execution revalidates policy and repeats discovery. There is deliberately no direct execution endpoint and no automatic retry.
+- Streamable HTTP supports bounded JSON and incrementally correlated SSE POST responses for protocol versions 2025-03-26, 2025-06-18, and 2025-11-25. It does not implement GET streams, server-initiated requests, legacy HTTP+SSE, resources, prompts, sampling, roots, elicitation, tasks, or listChanged subscriptions. Stdio uses absolute argument-list execution without a shell, bounded I/O/timeouts, and terminate/kill cleanup. The separate local server exposes only explicitly enabled `calculate`/`get_datetime`.
+- Remote content, annotations, schemas, and errors remain untrusted. Audit is metadata-only and bounded; normal conversation/tool-trace storage is separate. Reset cancels/joins process-local operations and revokes live authority before deletion, but cannot undo an already-sent remote effect or coordinate another process.
+- No real public MCP server, arbitrary third-party client/server pair, real provider egress, interactive browser, native WebView, Windows child-process matrix, cross-process reset, or security certification was exercised. Official specification/SDK license texts and inspected revisions are recorded in `THIRD_PARTY_NOTICES.md` and `licenses/`; no MCP SDK dependency or source code is included. Operational details and remaining work are in `docs/MCP.md`.
+
+## Earlier read-only Git Sentinel increment
+
+This increment is **partial**. It added fixed-root, explicit, on-demand Git metadata inspection; it did not add repository search/explanation, patch or test execution, apply/commit controls, fetching, or full upstream parity. At that checkpoint schema and neutral export were **v8**. The only persisted new state was the existing Desktop feature opt-in; reports remain in React memory and are not sent to a model by this panel.
 
 ### Passed in this Linux environment
 
@@ -27,7 +98,7 @@ Environment: Linux, Python **3.11.2**, Node.js **22.22.3**, using the project `.
 
 ## Earlier run-lifecycle and history increment
 
-This increment is **partial**. It adds process-local single-flight session admission and a bounded, metadata-only history read model over the existing `runs` and `events` tables. Schema and neutral export remain **v8**. It does not add automatic tool retries, timeout policy, durable approval resumption, or a cross-process write lock.
+This increment is **partial**. It added process-local single-flight session admission and a bounded, metadata-only history read model over the existing `runs` and `events` tables. Schema and neutral export were **v8** at that checkpoint. It does not add automatic tool retries, timeout policy, durable approval resumption, or a cross-process write lock.
 
 ### Passed in this Linux environment
 
@@ -130,7 +201,7 @@ Environment: Linux, Python **3.11.2** (project documentation targets Python 3.12
 - Direct deterministic demo commands remain explicit user actions and do not become model plans. These settings do not replace Pilot's typed inspection, complete-plan, Strict per-action, or Autonomous approvals, and no desktop tool was registered by this slice. The full existing backend/Pilot and frontend/Pilot suites passed unchanged.
 - No real external provider, public egress, browser interactive session, native WebView, or Windows action was used. Durable approval history, central risk-tier policy, argument editing, expected-side-effect verification, real-provider/tool matrices, browser E2E, and native/interactive certification remain open. Remote CI results are recorded separately below only for identified earlier commits; at that W5 checkpoint, local gates did not resolve the paused Linux diagnosis or unknown Windows installer failure.
 
-The sections below preserve earlier W5/W8/W4/W3 evidence. Their test and catalog totals are historical; current totals and boundaries are the current configuration/launcher/recurrence section above plus `backend/desktop/catalog.py`.
+The sections below preserve earlier W5/W8/W4/W3 evidence. Their test and catalog totals are historical; current totals and boundaries are the latest reference-hardening section above plus `backend/desktop/catalog.py`.
 
 ## Earlier W8 Pilot guarded-execution increment — 2026-12-18
 

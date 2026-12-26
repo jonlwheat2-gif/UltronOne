@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.agent import AgentRuntime
-from backend.database import Database, utc_now
+from backend.database import SCHEMA_VERSION, Database, utc_now
 from backend.evolution import ProposalStore
 from backend.memory import MemoryStore, reinforced_score
 from backend.memory_curation import (
@@ -294,7 +294,7 @@ def test_version_three_trust_survives_but_automatic_edges_become_candidates(tmp_
     conn.close()
 
     db = Database(path)
-    assert db.query_one("PRAGMA user_version")[0] == 8
+    assert db.query_one("PRAGMA user_version")[0] == SCHEMA_VERSION
     assert db.query_one("SELECT trust FROM memories WHERE id = 'root'")[0] == "trusted"
     assert db.query_one("SELECT reinforcement FROM memories WHERE id = 'root'")[0] == 0
     assert db.query_one("SELECT relation FROM memory_edges")[0] == "lexical_candidate"

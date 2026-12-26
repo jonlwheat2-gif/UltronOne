@@ -611,6 +611,10 @@ export default function App() {
       case 'providers_changed':
         void refreshProviders()
         break
+      case 'mcp_changed':
+        void refreshSettings()
+        onDataChange()
+        break
       case 'settings_changed':
         if (event.settings) setSettings(event.settings)
         break
@@ -630,7 +634,7 @@ export default function App() {
       default:
         break
     }
-  }, [hudMode, notify, refreshProviders, refreshSessions, refreshStats, refreshDueReminders, loadMessages, pollAgentRun, onDataChange, onImported])
+  }, [hudMode, notify, refreshProviders, refreshSettings, refreshSessions, refreshStats, refreshDueReminders, loadMessages, pollAgentRun, onDataChange, onImported])
   handlerRef.current = handleEvent
 
   useEffect(() => {
@@ -854,7 +858,7 @@ export default function App() {
             {page === 'memory' && <MemoryPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} />}
             {page === 'evolution' && <EvolutionPage dataVersion={dataVersion} onDataChange={onDataChange} notify={notify} onPrefillChat={prefillChat} />}
             {page === 'providers' && <ProvidersPage providers={providers} activeId={settings.active_provider} onChanged={async () => { await Promise.all([refreshProviders(), refreshSettings()]) }} notify={notify} />}
-            {page === 'settings' && <SettingsPage settings={settings} onSave={saveSettings} onImported={onImported} notify={notify} />}
+            {page === 'settings' && <SettingsPage settings={settings} dataVersion={dataVersion} onSave={saveSettings} onImported={onImported} notify={notify} />}
           </main>
           {page === 'chat' && <CoreRail state={coreState} running={running} connection={connection} provider={activeProvider} stats={stats} activities={activities} onNavigate={navigate} />}
         </div>

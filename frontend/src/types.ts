@@ -22,6 +22,9 @@ export interface AgentPlanCall extends ToolCall {
   digest: string
   category: string
   description: string
+  policy_digest?: string
+  approval_required?: boolean
+  egress?: MCPEgress
 }
 
 export interface AgentPlan {
@@ -314,13 +317,119 @@ export interface Proposal {
   reviewed_at: string | null
 }
 
+export type MCPTransportName = 'streamable_http' | 'stdio'
+
+export interface MCPEgress {
+  server_id: string
+  server_name: string
+  server_revision: number
+  tool_revision: number
+  transport: MCPTransportName
+  destination: string
+  data: string
+  response: string
+}
+
+export interface MCPToolPolicy {
+  remote_name: string
+  public_name: string
+  title: string
+  description: string
+  input_schema: Record<string, any>
+  output_schema: Record<string, any> | null
+  annotations: Record<string, any>
+  annotations_untrusted: true
+  definition_digest: string
+  enabled: boolean
+  revision: number
+  discovered_revision: number
+  last_seen_at: string
+}
+
+export interface MCPServer {
+  id: string
+  name: string
+  transport: MCPTransportName
+  destination: string
+  allow_private_network: boolean
+  enabled: boolean
+  revision: number
+  connection_state: 'disconnected' | 'connecting' | 'connected'
+  last_error_kind: string
+  has_saved_token: boolean
+  credential_hint: string
+  created_at: string
+  updated_at: string
+  last_connected_at: string | null
+  tools: MCPToolPolicy[]
+}
+
+export interface MCPServerList {
+  servers: MCPServer[]
+  policy: string
+  supported_protocol_versions: string[]
+}
+
+export interface MCPServerCreate {
+  name: string
+  transport: MCPTransportName
+  url?: string
+  command?: string
+  args?: string[]
+  token?: string
+  allow_private_network: boolean
+  confirmation?: string
+}
+
+export interface MCPServerUpdate {
+  expected_revision: number
+  confirmation: string
+  name?: string
+  transport?: MCPTransportName
+  url?: string
+  command?: string
+  args?: string[]
+  token?: string
+  allow_private_network?: boolean
+  clear_token?: boolean
+}
+
+export interface MCPAuditEvent {
+  id: number
+  server_id: string
+  server_name: string
+  event: string
+  tool_name: string
+  remote_name: string
+  run_id: string | null
+  session_id: string | null
+  destination: string
+  revision: number
+  outcome: string
+  created_at: string
+}
+
+export interface MCPAuditList {
+  events: MCPAuditEvent[]
+  total: number
+  limit: number
+  offset: number
+  note: string
+}
+
 export interface Capability {
   name: string
   description: string
   parameters: Record<string, any>
   dynamic: boolean
   category: string
-  status: 'built-in' | 'skill'
+  status: 'built-in' | 'skill' | 'mcp'
+  source?: string
+  approval_required?: boolean
+  server_id?: string
+  remote_name?: string
+  policy_digest?: string
+  egress?: MCPEgress
 }
 
 export interface Settings {

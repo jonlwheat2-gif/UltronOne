@@ -13,6 +13,7 @@ from ..network import (
     validate_local_only_target,
     validate_outbound_url,
 )
+from .base import ProviderError, normalize_ollama_base_url
 from .capabilities import normalize_model_details
 
 MAX_MODELS = 200
@@ -270,6 +271,11 @@ async def inspect_local_runtime(
     if runtime not in {"ollama", "lmstudio"}:
         raise LocalModelError("Unsupported local runtime inventory type.", 400)
     base_url = base_url.strip().rstrip("/")
+    if runtime == "ollama":
+        try:
+            base_url = normalize_ollama_base_url(base_url)
+        except ProviderError as exc:
+            raise LocalModelError(str(exc), 400) from exc
     try:
         target = await validate_outbound_url(base_url, allow_private=allow_private_network)
     except NetworkPolicyError as exc:

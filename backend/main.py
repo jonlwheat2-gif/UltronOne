@@ -19,12 +19,13 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from docx import Document as WordDocument
-from pptx import Presentation
 from pypdf import PdfReader, apply_configuration
 
 from . import __version__
@@ -37,6 +38,7 @@ from .config import (
     ALLOWED_HOSTS,
     CORS_ALLOWLIST,
     CORS_ORIGIN_KEYS,
+    DATA_DIR,
     NATIVE_SHELL,
     ROOT_DIR,
 )
@@ -52,12 +54,15 @@ from .desktop.weather import forecast
 from .evolution import ProposalConflictError, ProposalStore, validate_proposal
 from .memory import MemoryStore, MemorySuppressedError, document_revision, memory_content_hash
 from .memory_curation import MemoryCurator
+from .mcp.service import MCPService, MCPServiceError
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_local_only_target, validate_outbound_url
+from .pptx_documents import PresentationLimitError, extract_pptx_segments
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
 from .providers import policy as provider_policy
 from .providers.capabilities import normalize_model_details
 from .providers.local_models import LocalModelError, inspect_local_runtime
 from .providers.telemetry import ProviderTelemetry
+from .redaction import redact_text
 from .runtime_config import build_runtime_configuration
 from .runtime_security import SECURITY_HEADERS, bearer_token, host_allowed, origin_allowed
 from .security import CredentialVault
@@ -67,10 +72,14 @@ from .tools import ToolRegistry
 # Composition root: one database and one registry shared by HTTP and WebSocket runs.
 db = Database()
 vault = CredentialVault()
+# New MCP ciphertext uses a separate file/key domain. The provider vault is
+# supplied only to migrate early shared-domain MCP rows after full validation.
+mcp_vault = CredentialVault(DATA_DIR / "mcp", key_domain="mcp")
 memory = MemoryStore(db)
 curator = MemoryCurator(db, memory)
 proposals = ProposalStore(db)
 tools = ToolRegistry(db, memory, proposals)
+mcp_service = MCPService(db, mcp_vault, tools, legacy_vault=vault)
 proposals.on_activate = tools.activate
 proposals.on_deactivate = tools.deactivate
 runtime = AgentRuntime(db, memory, proposals, tools, vault, curator)
@@ -90,7 +99,8 @@ RETENTION_SETTING_KEYS = {"session_retention_days", "memory_retention_days"}
 class ProviderPayload(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     kind: str
-    base_url: str = Field(min_length=8, max_length=2000)
+    # Short Ollama forms such as :11434 are normalized before URL validation.
+    base_url: str = Field(min_length=1, max_length=2000)
     model: str = Field(min_length=1, max_length=300)
     api_key: str | None = Field(default=None, max_length=20_000)
     allow_private_network: bool = False
@@ -126,7 +136,7 @@ class ProviderRoutingResetPayload(BaseModel):
 
 class LocalModelInventoryPayload(BaseModel):
     runtime: Literal["ollama", "lmstudio"]
-    base_url: str = Field(min_length=8, max_length=2000)
+    base_url: str = Field(min_length=1, max_length=2000)
     api_key: str | None = Field(default=None, max_length=20_000)
     allow_private_network: bool = False
 
@@ -339,10 +349,70 @@ class DataClearPayload(BaseModel):
     @classmethod
     def valid_scope(cls, value: str) -> str:
         value = value.strip().lower()
-        allowed = {"conversations", "memories", "documents", "reminders", "activity", "providers", "all"}
+        allowed = {"conversations", "memories", "documents", "reminders", "activity", "providers", "mcp", "all"}
         if value not in allowed:
             raise ValueError(f"Clear scope must be one of: {', '.join(sorted(allowed))}")
         return value
+
+
+class MCPServerPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=2, max_length=80)
+    transport: Literal["streamable_http", "stdio"]
+    url: str | None = Field(default=None, min_length=8, max_length=2000)
+    command: str | None = Field(default=None, min_length=1, max_length=1000)
+    args: list[str] | None = Field(default=None, max_length=16)
+    token: str | None = Field(default=None, max_length=20_000)
+    allow_private_network: bool = False
+    confirmation: str = Field(default="", max_length=32)
+
+
+class MCPServerUpdatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: int = Field(ge=1)
+    confirmation: str = Field(min_length=1, max_length=32)
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    transport: Literal["streamable_http", "stdio"] | None = None
+    url: str | None = Field(default=None, min_length=8, max_length=2000)
+    command: str | None = Field(default=None, min_length=1, max_length=1000)
+    args: list[str] | None = Field(default=None, max_length=16)
+    token: str | None = Field(default=None, max_length=20_000)
+    allow_private_network: bool | None = None
+    clear_token: bool = False
+
+
+class MCPServerEnablePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool
+    expected_revision: int = Field(ge=1)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
+class MCPServerConnectPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: int = Field(ge=1)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
+class MCPServerDeletePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: int = Field(ge=1)
+    confirmation: str = Field(min_length=1, max_length=32)
+
+
+class MCPToolPolicyPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    remote_name: str = Field(min_length=1, max_length=128)
+    enabled: bool
+    expected_revision: int = Field(ge=1)
+    expected_tool_revision: int = Field(ge=1)
+    confirmation: str = Field(min_length=1, max_length=32)
 
 
 class ConnectionManager:
@@ -402,6 +472,9 @@ async def lifespan(app: FastAPI):
     # looking resumable after its authorization and task have disappeared.
     runtime.recover_startup_runs()
     data_lifecycle.apply_retention()
+    # Saved MCP allowances are restored from local metadata only. DNS, child
+    # processes, and discovery wait for explicit connect or exact-plan approval.
+    mcp_service.restore()
     bootstrap()
     last_retention_check = time.monotonic()
 
@@ -438,6 +511,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await mcp_service.close()
 
 
 app = FastAPI(
@@ -453,7 +527,33 @@ app = FastAPI(
 
 @app.exception_handler(ProviderError)
 async def provider_error_handler(request: Request, exc: ProviderError) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
+    return JSONResponse(status_code=400, content={"detail": redact_text(str(exc), maximum=2000)})
+
+
+@app.exception_handler(MCPServiceError)
+async def mcp_error_handler(request: Request, exc: MCPServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": str(exc), "kind": exc.kind},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if request.url.path.startswith("/api/mcp/"):
+        # Default FastAPI errors include the rejected input value. MCP payloads
+        # can contain bearer tokens, so return only non-sensitive field metadata.
+        fields = [
+            {"location": list(error.get("loc", ()))[1:], "type": error.get("type", "invalid")}
+            for error in exc.errors()[:20]
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid MCP request payload.", "fields": fields},
+            headers={"Cache-Control": "no-store"},
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 app.add_middleware(
@@ -611,16 +711,14 @@ async def test_provider_config(config: ProviderConfig) -> dict[str, Any]:
             "ok": True,
             "provider": config.name,
             "model": config.model,
-            "content": response.content[:1000],
+            "content": redact_text(response.content, secret_values=(config.api_key,), maximum=1000),
             "usage": response.usage,
             "latency_ms": round((time.perf_counter() - started) * 1000),
             "tested_at": utc_now(),
             "local_only": config.local_only,
         }
     except ProviderError as exc:
-        message = str(exc)
-        if config.api_key:
-            message = message.replace(config.api_key, "••••")
+        message = redact_text(str(exc), secret_values=(config.api_key,), maximum=2000)
         return {
             "ok": False,
             "provider": config.name,
@@ -925,7 +1023,8 @@ async def discover_provider_models(payload: ProviderDiagnosticPayload) -> dict[s
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=504, detail="Model discovery timed out.") from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Could not load models: {exc}") from exc
+        detail = redact_text(f"Could not load models: {exc}", secret_values=(config.api_key,), maximum=2000)
+        raise HTTPException(status_code=502, detail=detail) from exc
     details, truncated = normalize_model_details(body)
     models = [item["id"] for item in details]
     if not models:
@@ -1363,22 +1462,13 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
                     for table in document.tables:
                         segments.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
                 else:
-                    presentation = Presentation(io.BytesIO(raw))
-                    if len(presentation.slides) > 200:
-                        raise HTTPException(status_code=413, detail="Presentations are limited to 200 slides.")
-                    for slide_index, slide in enumerate(presentation.slides, start=1):
-                        slide_text = [shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
-                        for shape in slide.shapes:
-                            if getattr(shape, "has_table", False):
-                                slide_text.extend(
-                                    " | ".join(cell.text for cell in row.cells)
-                                    for row in shape.table.rows
-                                )
-                        if slide_text:
-                            segments.append(f"Slide {slide_index}: " + "\n".join(slide_text))
+                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                        segments.extend(extract_pptx_segments(archive))
                 text = "\n".join(segments)
         except HTTPException:
             raise
+        except PresentationLimitError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Could not safely extract text from this document.") from exc
         if len(text) > 150_000:
@@ -1562,6 +1652,88 @@ async def archive_proposal(
 @router.get("/capabilities")
 async def capabilities() -> dict[str, Any]:
     return {"capabilities": tools.capabilities()}
+
+
+@router.get("/mcp/servers")
+async def mcp_servers() -> dict[str, Any]:
+    return {
+        "servers": mcp_service.list_servers(),
+        "policy": "Disabled by default. No startup network/process activity; every external tool call requires exact-plan approval.",
+        "supported_protocol_versions": ["2025-03-26", "2025-06-18", "2025-11-25"],
+    }
+
+
+@router.post("/mcp/servers", status_code=201)
+async def create_mcp_server(payload: MCPServerPayload) -> dict[str, Any]:
+    server = mcp_service.create_server(
+        name=payload.name,
+        transport=payload.transport,
+        url=payload.url,
+        command=payload.command,
+        args=payload.args,
+        token=payload.token,
+        allow_private_network=payload.allow_private_network,
+        confirmation=payload.confirmation,
+    )
+    await manager.broadcast({"type": "mcp_changed", "server": server})
+    return {"server": server}
+
+
+@router.put("/mcp/servers/{server_id}")
+async def update_mcp_server(server_id: str, payload: MCPServerUpdatePayload) -> dict[str, Any]:
+    changes = payload.model_dump(exclude_unset=True)
+    expected_revision = changes.pop("expected_revision")
+    if set(changes) <= {"confirmation"}:
+        raise HTTPException(status_code=400, detail="An MCP update needs at least one configuration change.")
+    server = await mcp_service.update_server(server_id, expected_revision, changes)
+    await manager.broadcast({"type": "mcp_changed", "server": server})
+    return {"server": server}
+
+
+@router.post("/mcp/servers/{server_id}/enable")
+async def enable_mcp_server(server_id: str, payload: MCPServerEnablePayload) -> dict[str, Any]:
+    server = await mcp_service.set_enabled(
+        server_id, payload.enabled, payload.expected_revision, payload.confirmation,
+    )
+    await manager.broadcast({"type": "mcp_changed", "server": server})
+    return {"server": server}
+
+
+@router.post("/mcp/servers/{server_id}/connect")
+async def connect_mcp_server(server_id: str, payload: MCPServerConnectPayload) -> dict[str, Any]:
+    server = await mcp_service.connect(server_id, payload.expected_revision, payload.confirmation)
+    await manager.broadcast({"type": "mcp_changed", "server": server})
+    return {"server": server}
+
+
+@router.post("/mcp/servers/{server_id}/tools")
+async def set_mcp_tool_policy(server_id: str, payload: MCPToolPolicyPayload) -> dict[str, Any]:
+    server = await mcp_service.set_tool_enabled(
+        server_id,
+        payload.remote_name,
+        payload.enabled,
+        payload.expected_revision,
+        payload.expected_tool_revision,
+        payload.confirmation,
+    )
+    await manager.broadcast({"type": "mcp_changed", "server": server})
+    return {"server": server}
+
+
+@router.delete("/mcp/servers/{server_id}")
+async def delete_mcp_server(server_id: str, payload: MCPServerDeletePayload) -> dict[str, Any]:
+    await mcp_service.delete_server(server_id, payload.expected_revision, payload.confirmation)
+    await manager.broadcast({"type": "mcp_changed", "server_id": server_id, "deleted": True})
+    return {"deleted": True, "id": server_id}
+
+
+@router.get("/mcp/audit")
+async def mcp_audit(
+    server_id: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=10_000),
+) -> dict[str, Any]:
+    return mcp_service.list_audit(server_id, limit=limit, offset=offset)
 
 
 @router.get("/events")
@@ -1984,6 +2156,10 @@ async def clear_local_data(payload: DataClearPayload) -> dict[str, Any]:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+    if payload.scope in {"mcp", "all"}:
+        # Revoke live registry bindings and close children/clients before their
+        # persisted configuration and encryption key material are removed.
+        await mcp_service.reset()
     try:
         result = data_lifecycle.clear(payload.scope, payload.confirmation)
     except ValueError as exc:
@@ -1999,8 +2175,20 @@ async def clear_local_data(payload: DataClearPayload) -> dict[str, Any]:
                 "Saved credentials were removed, but the local key file could not be rotated. "
                 "Protect or remove the old key file manually before adding new credentials."
             )
-    if payload.scope in {"providers", "all"} and not result["credential_key_rotated"] and "warning" not in result:
-        result["note"] = "An externally managed ULTRON_MASTER_KEY was not changed."
+    result["mcp_credential_key_rotated"] = False
+    if payload.scope in {"mcp", "all"}:
+        try:
+            result["mcp_credential_key_rotated"] = mcp_vault.rotate_local_key()
+        except OSError:
+            result["warning"] = (
+                "MCP credentials were removed, but the separate MCP key file could not be rotated. "
+                "Protect or remove the old MCP key file manually."
+            )
+    if payload.scope in {"providers", "mcp", "all"} and "warning" not in result:
+        if payload.scope in {"providers", "all"} and not result["credential_key_rotated"]:
+            result["note"] = "An externally managed ULTRON_MASTER_KEY was not changed."
+        elif payload.scope == "mcp" and not result["mcp_credential_key_rotated"]:
+            result["note"] = "An externally managed ULTRON_MASTER_KEY was not changed."
     await manager.broadcast({"type": "data_cleared", "scope": payload.scope, "removed": result["removed"]})
     return result
 
@@ -2033,7 +2221,7 @@ async def export_data() -> dict[str, Any]:
             }
             for row in db.query("SELECT * FROM providers ORDER BY created_at")
         ],
-        "note": "Provider API keys, the credential encryption key, local routing/failover policy, global/per-tool approval automation, graph edges, desktop feature switches, and Pilot action logs are intentionally excluded and remain local-only. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
+        "note": "Provider and MCP API keys, both credential encryption keys, MCP endpoints/command lines/discovery caches/audit, local routing/failover policy, global/per-tool approval automation, graph edges, desktop feature switches, and Pilot action logs are intentionally excluded and remain local-only. Memory trust, feedback, and curation history are never restored. Exact-text suppression restrictions are portable so a backup cannot silently re-enable forgotten saves.",
     }
 
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ast
+import hmac
 import json
 import math
 import operator
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,8 +19,10 @@ from .config import SAFE_SKILL_TOOLS, WORKSPACE_DIR
 from .database import Database
 from .evolution import ProposalStore
 from .html_results import MAX_SEARCH_RESPONSE_BYTES, parse_search_results, read_bounded_text
+from .json_schema import SchemaError, validate_arguments, validate_schema
 from .memory import MemoryStore, MemorySuppressedError
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_outbound_url
+from .redaction import redact_text
 
 
 def object_schema(
@@ -42,6 +46,8 @@ class ToolContext:
     runtime: Any = None
     emit: Any = None
     allowed_tools: set[str] | None = None
+    # Set only from the exact approved plan for policy-bound external tools.
+    policy_digest: str | None = None
 
 
 @dataclass(slots=True)
@@ -53,15 +59,31 @@ class ToolDefinition:
     dynamic: bool = False
     proposal_id: str | None = None
     category: str = "local_read"
+    source: str = "built-in"
+    server_id: str | None = None
+    remote_name: str | None = None
+    policy_digest: str | None = None
+    approval_required: bool = False
+    egress: dict[str, Any] | None = None
 
     def public(self) -> dict[str, Any]:
-        return {
+        result = {
             "name": self.name,
             "description": self.description,
             "parameters": self.parameters,
             "dynamic": self.dynamic,
             "category": self.category,
+            "source": self.source,
+            "approval_required": self.approval_required,
         }
+        if self.source == "mcp":
+            result.update({
+                "server_id": self.server_id,
+                "remote_name": self.remote_name,
+                "policy_digest": self.policy_digest,
+                "egress": self.egress,
+            })
+        return result
 
 
 class ToolError(RuntimeError):
@@ -213,6 +235,65 @@ class ToolRegistry:
             self._propose_skill,
         )
 
+    def register_external(self, tool: ToolDefinition) -> None:
+        """Register one explicitly approved MCP binding, never a remote batch."""
+        if (
+            tool.source != "mcp"
+            or tool.category != "mcp_external"
+            or not tool.approval_required
+            or not tool.server_id
+            or not tool.remote_name
+            or not tool.policy_digest
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool.name)
+            or not re.fullmatch(r"[0-9a-f]{64}", tool.policy_digest)
+            or not tool.egress
+        ):
+            raise ToolError("Invalid policy-bound MCP tool definition.")
+        if tool.name in self._tools:
+            raise ToolError("MCP tool name collides with an existing registry tool; nothing was registered.")
+        try:
+            validate_schema(tool.parameters)
+        except SchemaError as exc:
+            raise ToolError(f"MCP tool schema was rejected: {exc}") from exc
+        self._tools[tool.name] = tool
+
+    def remove_external(self, server_id: str) -> list[str]:
+        removed = [
+            name for name, tool in self._tools.items()
+            if tool.source == "mcp" and tool.server_id == server_id
+        ]
+        for name in removed:
+            self._tools.pop(name, None)
+        return removed
+
+    def remove_external_binding(self, name: str, server_id: str) -> bool:
+        tool = self._tools.get(name)
+        if tool and tool.source == "mcp" and tool.server_id == server_id:
+            self._tools.pop(name, None)
+            return True
+        return False
+
+    def remove_all_external(self) -> list[str]:
+        removed = [name for name, tool in self._tools.items() if tool.source == "mcp"]
+        for name in removed:
+            self._tools.pop(name, None)
+        return removed
+
+    def validate_policy(self, name: str, expected_digest: str | None) -> None:
+        tool = self.get(name)
+        if not tool or tool.source != "mcp":
+            if expected_digest:
+                raise PermissionError("The approved external tool is no longer active; no call was made.")
+            return
+        if (
+            not expected_digest
+            or not tool.policy_digest
+            or not hmac.compare_digest(expected_digest, tool.policy_digest)
+        ):
+            raise PermissionError(
+                "MCP tool policy changed or exact-plan approval is missing. No connection or tool call was made; review a fresh plan."
+            )
+
     def activate(self, proposal: dict[str, Any]) -> None:
         name = proposal["name"]
         self._tools[name] = ToolDefinition(
@@ -258,7 +339,10 @@ class ToolRegistry:
 
     def capabilities(self) -> list[dict[str, Any]]:
         return [
-            {**tool.public(), "status": "skill" if tool.dynamic else "built-in"}
+            {
+                **tool.public(),
+                "status": "mcp" if tool.source == "mcp" else ("skill" if tool.dynamic else "built-in"),
+            }
             for tool in sorted(self._tools.values(), key=lambda item: item.name)
         ]
 
@@ -294,6 +378,10 @@ class ToolRegistry:
         # Exposure filtering is not authorization: re-check the allowlist at the
         # execution boundary so a model cannot name a hidden tool directly.
         tool = self.validate_call(name, arguments, context.allowed_tools)
+        if tool.source == "mcp":
+            # Policy authorization is distinct from schema/allowlist validation
+            # and is required even for a remote tool claiming to be read-only.
+            self.validate_policy(name, context.policy_digest)
         if tool.dynamic:
             if context.depth >= 1:
                 raise ToolError("Skills cannot recursively invoke other skills.")
@@ -312,45 +400,10 @@ class ToolRegistry:
         return result
 
     def _validate_arguments(self, schema: dict[str, Any], arguments: dict[str, Any]) -> None:
-        properties = schema.get("properties") or {}
-        required = schema.get("required") or []
-        missing = [key for key in required if key not in arguments]
-        if missing:
-            raise ToolError(f"Missing required arguments: {', '.join(missing)}")
-        if schema.get("additionalProperties") is False:
-            unknown = set(arguments) - set(properties)
-            if unknown:
-                raise ToolError(f"Unknown arguments: {', '.join(sorted(unknown))}")
-        for key, value in arguments.items():
-            rule = properties.get(key) or {}
-            expected = rule.get("type")
-            valid = True
-            if expected == "string":
-                valid = isinstance(value, str)
-            elif expected == "integer":
-                valid = isinstance(value, int) and not isinstance(value, bool)
-            elif expected == "array":
-                valid = isinstance(value, list)
-            elif expected == "object":
-                valid = isinstance(value, dict)
-            if not valid:
-                raise ToolError(f"Argument '{key}' must be {expected}.")
-            if expected == "string" and len(value) > 20_000:
-                raise ToolError(f"Argument '{key}' is too long.")
-            if expected == "integer":
-                if "minimum" in rule and value < rule["minimum"]:
-                    raise ToolError(f"Argument '{key}' is below its minimum.")
-                if "maximum" in rule and value > rule["maximum"]:
-                    raise ToolError(f"Argument '{key}' exceeds its maximum.")
-            if expected == "array":
-                if len(value) > int(rule.get("maxItems", 50)):
-                    raise ToolError(f"Argument '{key}' has too many items.")
-                item_type = (rule.get("items") or {}).get("type")
-                if item_type == "string" and not all(isinstance(item, str) for item in value):
-                    raise ToolError(f"Argument '{key}' must contain only strings.")
-                enum = (rule.get("items") or {}).get("enum")
-                if enum and not set(value).issubset(set(enum)):
-                    raise ToolError(f"Argument '{key}' contains a tool that is not allowed.")
+        try:
+            validate_arguments(schema, arguments)
+        except SchemaError as exc:
+            raise ToolError(str(exc)) from exc
 
     async def _memory_search(self, args: dict[str, Any], context: ToolContext) -> Any:
         results = self.memory.recall(
@@ -572,9 +625,10 @@ class ToolRegistry:
         }
 
 
-def serialize_tool_result(result: Any) -> str:
+def serialize_tool_result(result: Any, *, secret_values: tuple[str, ...] = ()) -> str:
     if isinstance(result, str):
         text = result
     else:
         text = json.dumps(result, ensure_ascii=False, default=str)
-    return text[:16_000] + ("…[truncated]" if len(text) > 16_000 else "")
+    safe = redact_text(text, secret_values=secret_values)
+    return safe[:16_000] + ("…[truncated]" if len(safe) > 16_000 else "")

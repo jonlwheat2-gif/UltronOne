@@ -34,6 +34,17 @@ async def test_provider_error_is_redacted(monkeypatch: pytest.MonkeyPatch) -> No
     assert "HTTP 401" in result["error"]
 
 
+def test_ollama_short_payload_is_normalized_before_provider_validation() -> None:
+    payload = main.ProviderPayload(
+        name="Local Ollama",
+        kind="ollama",
+        base_url=":11434",
+        model="local-model",
+    )
+    config = main.provider_config(payload, "local-ollama")
+    assert config.base_url == "http://localhost:11434/v1"
+
+
 @pytest.mark.asyncio
 async def test_connection_error_is_actionable() -> None:
     def offline(request: httpx.Request) -> httpx.Response:

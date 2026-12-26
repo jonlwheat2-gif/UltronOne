@@ -137,7 +137,7 @@ class PlanApprovalStore:
         run_id: str,
         session_id: str,
         calls: list[dict[str, Any]],
-        tool_details: dict[str, dict[str, str]],
+        tool_details: dict[str, dict[str, Any]],
         allowed_tools: set[str] | None,
         skill_name: str | None,
         summary: str = "",
@@ -156,7 +156,7 @@ class PlanApprovalStore:
         except (TypeError, ValueError, OverflowError) as exc:
             raise PlanConflictError("Tool calls must contain finite JSON values.") from exc
         reasons = [str(item)[:200] for item in (review_reasons or [])][:16]
-        plan_digest = _digest({
+        digest_payload = {
             "version": 2,
             "kind": "ultron-tool-plan",
             "run_id": run_id,
@@ -165,19 +165,40 @@ class PlanApprovalStore:
             "allowed_tools": sorted(allowed_tools) if allowed_tools is not None else None,
             "skill": skill_name,
             "review_reasons": reasons,
-        })
+        }
+        # Built-in plan digests remain byte-for-byte compatible. External tools
+        # additively bind the exact server/tool policy revision that was shown.
+        policy_bindings = [
+            {
+                "call_id": call.get("id"),
+                "tool": call.get("name"),
+                "policy_digest": (tool_details.get(str(call.get("name"))) or {}).get("policy_digest"),
+            }
+            for call in raw_calls
+            if (tool_details.get(str(call.get("name"))) or {}).get("policy_digest")
+        ]
+        if policy_bindings:
+            digest_payload["mcp_policy_bindings"] = policy_bindings
+        plan_digest = _digest(digest_payload)
         plan_id = uuid.uuid4().hex
         now = _now()
         public_calls = []
         for call in raw_calls:
             name = str(call["name"])
             details = tool_details.get(name) or {}
-            public_calls.append({
+            public_call = {
                 **copy.deepcopy(call),
                 "digest": self.call_digest(call),
                 "category": details.get("category") or "unknown",
                 "description": details.get("description") or "Tool metadata is unavailable; inspect the exact arguments.",
-            })
+            }
+            if details.get("policy_digest"):
+                public_call.update({
+                    "policy_digest": details["policy_digest"],
+                    "egress": copy.deepcopy(details.get("egress") or {}),
+                    "approval_required": True,
+                })
+            public_calls.append(public_call)
         public = {
             "id": plan_id,
             "run_id": run_id,

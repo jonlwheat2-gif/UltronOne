@@ -1,6 +1,20 @@
 export const MAX_TRANSCRIPT_CHARACTERS = 30_000
 export const MAX_SPOKEN_CHARACTERS = 4_000
 
+/** Defense in depth for legacy/imported replies; new backend replies are filtered too. */
+export function withoutModelReasoning(content: string) {
+  if (!/<\/?think\s*>/i.test(content)) return content
+  let text = content.replace(/<think\s*>[\s\S]*?(?:<\/think\s*>|$)/gi, '')
+  const closing = [...text.matchAll(/<\/think\s*>/gi)]
+  if (closing.length) {
+    const last = closing[closing.length - 1]
+    text = text.slice((last.index || 0) + last[0].length)
+  }
+  const opening = text.search(/<think\s*>/i)
+  if (opening >= 0) text = text.slice(0, opening)
+  return text.trim()
+}
+
 export interface TranscriptResultLike {
   readonly isFinal: boolean
   readonly length: number
@@ -27,7 +41,7 @@ export function appendTranscript(current: string, draft: string, maximum = MAX_T
 }
 
 export function plainTextForSpeech(content: string, maximum = MAX_SPOKEN_CHARACTERS) {
-  const text = content
+  const text = withoutModelReasoning(content)
     .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')

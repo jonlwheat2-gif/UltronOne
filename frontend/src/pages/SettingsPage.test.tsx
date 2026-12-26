@@ -8,6 +8,7 @@ import SettingsPage from './SettingsPage'
 
 vi.mock('../api', () => ({ api: { capabilities: vi.fn() } }))
 vi.mock('../components/RuntimeConfigurationPanel', () => ({ default: () => <div data-testid="runtime-configuration" /> }))
+vi.mock('../components/MCPPanel', () => ({ default: () => <div data-testid="mcp-panel" /> }))
 vi.mock('../hooks/useSpeechVoices', () => ({
   useSpeechVoices: () => ({ supported: true, voices: [], loading: false }),
 }))
@@ -78,5 +79,15 @@ describe('SettingsPage tool approval policy', () => {
     expect(calculate).toBeChecked()
     expect(calculate).toBeEnabled()
     expect(screen.getByText(/Global plan-first is on and holds every batch regardless of these selections/i)).toBeInTheDocument()
+  })
+
+  it('includes MCP management and a separate destructive clear scope', () => {
+    renderPage()
+    expect(screen.getByTestId('mcp-panel')).toBeInTheDocument()
+    const scope = screen.getByLabelText('Data scope')
+    fireEvent.change(scope, { target: { value: 'mcp' } })
+    expect(scope).toHaveValue('mcp')
+    expect(screen.getByText(/MCP servers, tools, audit, and saved credentials/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Type DELETE to confirm/i)).toBeInTheDocument()
   })
 })

@@ -3,9 +3,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from ..model_content import without_model_reasoning
+from ..redaction import redact_text
 from ..network import (
     NetworkPolicyError,
     PinnedHTTPTransport,
@@ -17,6 +20,43 @@ from ..network import (
 
 class ProviderError(RuntimeError):
     """A safe, user-facing provider error."""
+
+
+def normalize_ollama_base_url(value: str) -> str:
+    """Accept Ollama's short host forms for this project's `/v1` adapter.
+
+    Full ordinary URLs are preserved. Short forms receive HTTP, port 11434, and
+    `/v1`; unspecified bind addresses become loopback clients rather than connection
+    targets. Existing URL validation still rejects credentials, queries, bad ports,
+    and unsafe destinations after this syntactic normalization.
+    """
+    raw = (value or "").strip().rstrip("/")
+    if not raw:
+        raise ProviderError("A provider base URL is required.")
+    short = "://" not in raw
+    if short and raw.startswith(":"):
+        raw = f"localhost{raw}"
+    candidate = f"http://{raw}" if short else raw
+    try:
+        parsed = urlsplit(candidate)
+        # A full ordinary URL is returned untouched apart from surrounding space
+        # and trailing slashes; validate() remains the authority on its safety.
+        if not short and (parsed.hostname or "").lower() not in {"0.0.0.0", "::"}:
+            return raw
+        port = parsed.port or 11434
+    except ValueError as exc:
+        raise ProviderError("Provider URL has an invalid port or structure.") from exc
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.hostname:
+        raise ProviderError("Provider base URL cannot contain credentials, a query, or a fragment.")
+    hostname = (parsed.hostname or "").lower()
+    if hostname == "0.0.0.0":
+        hostname = "127.0.0.1"
+    elif hostname == "::":
+        hostname = "::1"
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    path = parsed.path.rstrip("/") or "/v1"
+    return urlunsplit(("http" if short else parsed.scheme, f"{hostname}:{port}", path, "", ""))
 
 
 @dataclass(slots=True)
@@ -31,6 +71,8 @@ class ProviderConfig:
     local_only: bool = False
 
     def validate(self) -> None:
+        if self.kind == "ollama":
+            self.base_url = normalize_ollama_base_url(self.base_url)
         try:
             validate_url_syntax(self.base_url, allow_private=self.allow_private_network)
         except NetworkPolicyError as exc:
@@ -61,13 +103,23 @@ def normalize_usage(usage: dict[str, Any] | None) -> dict[str, int]:
     return {"input": prompt, "output": completion, "total": total}
 
 
-def error_from_response(response: httpx.Response, provider_name: str) -> ProviderError:
+def error_from_response(
+    response: httpx.Response,
+    provider_name: str,
+    *,
+    secret_values: tuple[str, ...] = (),
+) -> ProviderError:
     try:
-        body = response.text.strip().replace("\n", " ")[:700]
+        body = redact_text(
+            response.text.strip().replace("\n", " "),
+            secret_values=secret_values,
+            maximum=700,
+        )
     except Exception:
         body = ""
     suffix = f": {body}" if body else ""
-    return ProviderError(f"{provider_name} returned HTTP {response.status_code}{suffix}")
+    message = f"{provider_name} returned HTTP {response.status_code}{suffix}"
+    return ProviderError(redact_text(message, secret_values=secret_values, maximum=1200))
 
 
 class ProviderAdapter(ABC):
@@ -121,12 +173,23 @@ class ProviderAdapter(ABC):
         except httpx.TimeoutException as exc:
             raise ProviderError(f"{self.config.name} timed out. Try again or choose another model.") from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{self.config.name} network error: {exc}") from exc
+            message = redact_text(
+                f"{self.config.name} network error: {exc}",
+                secret_values=(self.config.api_key,),
+                maximum=1200,
+            )
+            raise ProviderError(message) from exc
 
         if response.status_code >= 400:
-            raise error_from_response(response, self.config.name)
+            raise error_from_response(
+                response,
+                self.config.name,
+                secret_values=(self.config.api_key,),
+            )
         try:
-            return self.parse_response(response.json())
+            parsed = self.parse_response(response.json())
+            parsed.content = without_model_reasoning(parsed.content)
+            return parsed
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ProviderError(f"{self.config.name} returned an unexpected response shape.") from exc
 

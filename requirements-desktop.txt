@@ -1,7 +1,6 @@
 -r requirements.txt
 psutil>=5.9,<8
 pyinstaller>=6.10,<7
-Pillow>=13,<14
 
 # Install these only for the corresponding opt-in native modules on Windows:
 uiautomation>=2.0.20,<3; sys_platform == 'win32'  # Pilot read-only UI Automation; feature remains disabled by default

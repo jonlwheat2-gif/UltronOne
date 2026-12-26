@@ -192,6 +192,28 @@ async def test_ollama_http_inspection_is_pinned_read_only_and_redacted(
 
 
 @pytest.mark.asyncio
+async def test_ollama_short_inventory_address_uses_the_same_normalized_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loopback_target(monkeypatch)
+    calls = fake_client(monkeypatch, {
+        "http://localhost:11434/api/tags": FakeResponse(ollama_tags()),
+        "http://localhost:11434/api/ps": FakeResponse(ollama_running()),
+    })
+    result = await inspect_local_runtime(
+        runtime="ollama",
+        base_url="localhost:11434",
+    )
+    requests = [call for call in calls if call["kind"] == "request"]
+    assert [call["url"] for call in requests] == [
+        "http://localhost:11434/api/tags",
+        "http://localhost:11434/api/ps",
+    ]
+    assert result["model_count"] == 2
+    assert "startup" in result["note"]
+
+
+@pytest.mark.asyncio
 async def test_running_state_failure_degrades_without_false_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

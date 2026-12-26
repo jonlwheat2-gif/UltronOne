@@ -19,15 +19,20 @@ class CredentialVault:
     manager. Set ULTRON_MASTER_KEY for a separate secret store in production.
     """
 
-    def __init__(self, data_dir: Path = DATA_DIR) -> None:
+    def __init__(self, data_dir: Path = DATA_DIR, *, key_domain: str = "") -> None:
         self.data_dir = data_dir
+        # An empty domain preserves the original provider-key derivation. MCP
+        # opts into a distinct domain so the same external master secret does
+        # not make provider and MCP ciphertext interchangeable.
+        self.key_domain = key_domain
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._fernet = Fernet(self._load_key())
 
     def _load_key(self) -> bytes:
         configured = os.getenv("ULTRON_MASTER_KEY", "").strip()
         if configured:
-            digest = hashlib.sha256(f"ultron-one:{configured}".encode("utf-8")).digest()
+            domain = f"{self.key_domain}:" if self.key_domain else ""
+            digest = hashlib.sha256(f"ultron-one:{domain}{configured}".encode("utf-8")).digest()
             return base64.urlsafe_b64encode(digest)
 
         key_path = self.data_dir / ".master.key"

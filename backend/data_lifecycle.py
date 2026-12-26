@@ -21,7 +21,7 @@ class DataLifecycle:
 
     @staticmethod
     def validate_clear(scope: str, confirmation: str) -> None:
-        allowed = {"conversations", "memories", "documents", "reminders", "activity", "providers", "all"}
+        allowed = {"conversations", "memories", "documents", "reminders", "activity", "providers", "mcp", "all"}
         if scope not in allowed:
             raise ValueError("Unknown clear scope.")
         expected = "RESET" if scope == "all" else "DELETE"
@@ -110,6 +110,15 @@ class DataLifecycle:
                 conn.execute("DELETE FROM events")
                 removed["pilot_action_log"] = conn.execute("SELECT COUNT(*) FROM pilot_action_log").fetchone()[0]
                 conn.execute("DELETE FROM pilot_action_log")
+                removed["mcp_audit"] = conn.execute("SELECT COUNT(*) FROM mcp_audit").fetchone()[0]
+                conn.execute("DELETE FROM mcp_audit")
+            elif scope == "mcp":
+                removed["mcp_servers"] = conn.execute("SELECT COUNT(*) FROM mcp_servers").fetchone()[0]
+                removed["mcp_tools"] = conn.execute("SELECT COUNT(*) FROM mcp_tools").fetchone()[0]
+                removed["mcp_audit"] = conn.execute("SELECT COUNT(*) FROM mcp_audit").fetchone()[0]
+                conn.execute("DELETE FROM mcp_audit")
+                conn.execute("DELETE FROM mcp_tools")
+                conn.execute("DELETE FROM mcp_servers")
             elif scope == "providers":
                 removed["providers"] = conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
                 conn.execute("DELETE FROM providers")
@@ -146,6 +155,9 @@ class DataLifecycle:
             "events",
             "desktop_features",
             "pilot_action_log",
+            "mcp_servers",
+            "mcp_tools",
+            "mcp_audit",
         )
         removed: dict[str, int] = {}
         with self.db.transaction() as conn:
@@ -157,7 +169,7 @@ class DataLifecycle:
                 "events", "reminders", "desktop_features", "pilot_action_log", "proposals", "runs",
                 "messages", "sessions", "memory_proposal_targets", "memory_proposals",
                 "memory_edges", "memories_fts", "memories", "memory_suppressions",
-                "providers", "settings",
+                "providers", "mcp_audit", "mcp_tools", "mcp_servers", "settings",
             ):
                 conn.execute(f"DELETE FROM {table}")
             for key, value in DEFAULT_SETTINGS.items():
