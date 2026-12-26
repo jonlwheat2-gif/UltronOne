@@ -9,4 +9,3 @@ psutil>=5.9,<8
 tzdata>=2024.1,<2030
 pypdf>=7.2,<8  # CVE-2026-150312 is fixed in 7.2.0
 python-docx>=1.1,<2
-python-pptx>=1.0,<2

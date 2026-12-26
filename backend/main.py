@@ -26,7 +26,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from docx import Document as WordDocument
-from pptx import Presentation
 from pypdf import PdfReader, apply_configuration
 
 from . import __version__
@@ -57,6 +56,7 @@ from .memory import MemoryStore, MemorySuppressedError, document_revision, memor
 from .memory_curation import MemoryCurator
 from .mcp.service import MCPService, MCPServiceError
 from .network import NetworkPolicyError, PinnedHTTPTransport, validate_local_only_target, validate_outbound_url
+from .pptx_documents import PresentationLimitError, extract_pptx_segments
 from .providers import ProviderConfig, ProviderError, adapter_for, config_from_row, demo_provider, public_provider
 from .providers import policy as provider_policy
 from .providers.capabilities import normalize_model_details
@@ -1462,22 +1462,13 @@ async def ingest_knowledge_document(payload: KnowledgeDocumentPayload) -> dict[s
                     for table in document.tables:
                         segments.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
                 else:
-                    presentation = Presentation(io.BytesIO(raw))
-                    if len(presentation.slides) > 200:
-                        raise HTTPException(status_code=413, detail="Presentations are limited to 200 slides.")
-                    for slide_index, slide in enumerate(presentation.slides, start=1):
-                        slide_text = [shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
-                        for shape in slide.shapes:
-                            if getattr(shape, "has_table", False):
-                                slide_text.extend(
-                                    " | ".join(cell.text for cell in row.cells)
-                                    for row in shape.table.rows
-                                )
-                        if slide_text:
-                            segments.append(f"Slide {slide_index}: " + "\n".join(slide_text))
+                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                        segments.extend(extract_pptx_segments(archive))
                 text = "\n".join(segments)
         except HTTPException:
             raise
+        except PresentationLimitError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Could not safely extract text from this document.") from exc
         if len(text) > 150_000:

@@ -49,7 +49,7 @@ npm run audit:python
 npm run dev
 ```
 
-**Dependency-audit caveat for both command sequences (2026-12-18):** `npm run audit:python` still exits nonzero for **Pillow 13.0.0 / CVE-2026-137940**, for which the advisory reported no fixed release. The pypdf finding was fixed by the 7.x upgrade. No advisory is ignored; see `docs/VALIDATION.md` for scope and the required follow-up rather than treating the Python audit as passing.
+**Dependency-audit status (2026-12-18):** `npm run audit:python` reports **no known vulnerabilities**. The former Pillow 13.0.0 / CVE-2026-137940 blocker was remediated by removing the unused direct Pillow pin and replacing the narrow `python-pptx` text/table walk with bounded standard-library OOXML parsing; no advisory was ignored and Pillow was not downgraded. PPTX ordering, text, soft breaks, and tables have compatibility regressions. The pypdf finding remains fixed by the 7.x upgrade. See `docs/VALIDATION.md` for executed evidence and parser limits.
 
 `npm run dev` starts the browser-oriented FastAPI runtime on `127.0.0.1:8765`, Vite development on strict port 5173, and uses the same configured backend port for HTTP/WebSocket proxies. Vite preview defaults to strict port 4173. `ULTRON_PORT`, `ULTRON_VITE_PORT`, and `ULTRON_VITE_PREVIEW_PORT` support validated browser-development overrides; the launcher passes one normalized environment to both children and adds the actual local origins. `npm run runtime` starts only FastAPI. `.env.example` is a safe reference, not an auto-loaded file; see `docs/CONFIGURATION.md` for every supported variable and PowerShell examples.
 
